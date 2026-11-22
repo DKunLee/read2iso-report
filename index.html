@@ -4,58 +4,526 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>From Reads to Isoform Dynamics</title>
-  <meta name="description" content="A differentiable approach to joint transcript quantification across time.">
-  <style>
-    :root {
-      --bg: #fbfaf7;
-      --text: #1f2328;
-      --muted: #59636e;
-      --rule: #d8d4cc;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #16181c;
-        --text: #e6e6e3;
-        --muted: #a3a8af;
-        --rule: #3a3e45;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 2rem 16px;
-      background: var(--bg);
-      color: var(--text);
-      font-family: Georgia, "Times New Roman", serif;
-    }
-    main {
-      max-width: 40rem;
-      text-align: center;
-    }
-    h1 {
-      margin: 0 0 1rem;
-      font-size: clamp(2rem, 6vw, 3.25rem);
-      font-weight: 600;
-      line-height: 1.15;
-    }
-    p {
-      margin: 0 auto;
-      padding-top: 1rem;
-      border-top: 1px solid var(--rule);
-      color: var(--muted);
-      font-size: clamp(1.05rem, 2.6vw, 1.3rem);
-      line-height: 1.5;
-    }
-  </style>
+  <meta name="description" content="Progress report for read2iso: estimating and forecasting RNA isoform proportions over time from sequencing reads.">
+  <link rel="canonical" href="https://dkunlee.github.io/read2iso-report/">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main>
-    <h1>From Reads to Isoform Dynamics</h1>
-    <p>A differentiable approach to joint transcript quantification across time</p>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="masthead">
+      <span class="project-name">read<i>2</i>iso</span>
+      <div class="publication"><span>Progress report</span><time datetime="2026-11-21">November 21, 2026</time></div>
+    </div>
+    <div class="opening">
+      <div>
+        <h1>From Reads to <em>Isoform Dynamics</em></h1>
+        <p class="subtitle">Estimating and forecasting RNA isoform proportions over time from sequencing reads.</p>
+      </div>
+      <figure class="isoforms">
+        <div class="tracks" role="img" aria-label="Two isoforms have the same outer segments. In the middle, isoform 1 has segment A and isoform 2 has segment B.">
+          <span>Isoform 1</span><span class="segment">shared</span><b class="variant">A</b><span class="segment">shared</span>
+          <span>Isoform 2</span><span class="segment">shared</span><b class="variant alternate">B</b><span class="segment">shared</span>
+        </div>
+        <figcaption>If a read lands in segment A, we know it came from isoform 1. If it only covers a shared segment, it could have come from either isoform.</figcaption>
+      </figure>
+    </div>
+  </header>
+
+  <div class="report-layout">
+    <nav class="contents" aria-label="Report sections">
+      <h2>Contents</h2>
+      <ol>
+        <li><a href="#overview">Problem</a></li>
+        <li><a href="#proposal-and-pivot">Goal</a></li>
+        <li><a href="#methods">Approach</a></li>
+        <li><a href="#results">Results</a></li>
+        <li><a href="#conclusion">Conclusion</a></li>
+        <li><a href="#next">Next steps</a></li>
+      </ol>
+      <ul>
+        <li><a href="#embedding-views">Embedding views</a></li>
+        <li><a href="#references">References</a></li>
+      </ul>
+    </nav>
+
+  <main id="main-content">
+
+    <section id="overview">
+      <h2>Problem</h2>
+      <p>
+        A single gene can produce several slightly different versions of its RNA, called isoforms,
+        that still share most of their sequence. In practice, sequencing reads often cover only part
+        of an RNA molecule instead of the whole transcript from start to end. In short-read RNA-seq,
+        molecules are broken into short pieces, and even in long-read Nanopore sequencing, many reads
+        are cut off early. Because of this, when a read lands in a shared region, it could have come
+        from more than one isoform, so I cannot just count reads per isoform.
+      </p>
+      <p>
+        In other words, finding isoform proportions is a mixture estimation problem. For each gene,
+        the unknowns are the isoform proportions &pi;, which are non-negative numbers that add up to
+        1. Each read has a likelihood of coming from each isoform, and standard tools estimate &pi;
+        with Expectation-Maximization (EM) on one sample at a time.
+      </p>
+      <p>
+        My real data come from human stem cells turning into neurons, measured on days 0, 3, and 5
+        with three biological replicates per day using Nanopore long-read sequencing, along with a
+        second short-read dataset that also includes days 1 and 2. Running EM on each sample
+        separately creates two problems. First, when a sample only has a small number of informative
+        reads, its estimate gets noisy. Second, isoform proportions change over time, sometimes very
+        sharply, so simple smoothing across days can wash out real biological switches.
+      </p>
+    </section>
+
+    <section id="proposal-and-pivot">
+      <h2>Goal</h2>
+      <p>
+        Originally, my project aimed to test whether fitting a neural ODE jointly with the read
+        likelihood across all time points could give better estimates when reads are sparse, while
+        still keeping sudden isoform switches. I set up four hypotheses to test:
+      </p>
+      <ol>
+        <li>H1: Fitting samples together gives lower error than single-sample EM when reads are sparse or ambiguous.</li>
+        <li>H2: Fitting everything jointly works better than estimating proportions first and fitting a trend afterward.</li>
+        <li>H3: A neural ODE models these time changes better than simpler smoothers like splines or Gaussian processes.</li>
+        <li>H4: Sharing information across samples still preserves sudden switches.</li>
+      </ol>
+      <p>
+        One thing to note, however, is that two early results made me to adjust my plan. First,
+        fitting a separate neural ODE to each gene was not numerically reliable. Because each gene
+        only had a few time points, the optimizer took advantage of numerical errors inside the
+        fixed-step ODE solver, and in 9 out of 22 validation fits the solution fell apart when I
+        re-checked it with an accurate solver. Second, when I tested realistic simulated Nanopore
+        reads where many reads only cover one end of the molecule, modeling partial reads properly
+        mattered about 22 times more than choosing between different time smoothers.
+      </p>
+      <p>Because of this, I split the project into two parts:</p>
+      <ul>
+        <li>Part I finishes my original question on a frozen simulated benchmark. Using decision
+          rules that I locked in advance, I evaluated all reliable methods once on 25 held-out test
+          datasets.</li>
+        <li>Part II trains one shared model across 3,227 development genes instead of fitting one
+          ODE per gene. It uses day-0 counts and each gene's DNA and RNA sequence features to
+          forecast day-3 and day-5 proportions, and I tested it once on 325 held-out genes that the
+          model had never seen.</li>
+      </ul>
+    </section>
+
+    <section id="methods">
+      <h2>Approach</h2>
+      <p>
+        My approach is straightforward. In Part I, I combine the per-read mixture likelihood with a
+        model of how &pi; changes across samples and fit them together with penalized maximum
+        likelihood in PyTorch. In Part II, I train a shared forecasting model on isoform counts
+        using sequence features, and I also test a partial-read observation model directly on real
+        Nanopore alignments.
+      </p>
+
+      <section id="timeline" class="subsection">
+        <h3>What I have implemented</h3>
+        <ul>
+          <li>A read simulator with known ground truth, along with the baselines: single-sample EM,
+            replicate sharing, two-stage replicate sharing, splines, Gaussian processes, and the
+            per-gene neural ODE tested during validation.</li>
+          <li>A joint solver using L-BFGS in float64. When I turn the sharing penalty off, it gives
+            the same result as plain per-sample EM.</li>
+          <li>The Part II sequence forecasting model. All genes share one 2-D latent ODE that acts
+            like a common differentiation clock, while each gene's response and relaxation rate are
+            predicted from its sequence features. Bounding the relaxation rates keeps the ODE stable
+            and fixes the solver issues I ran into in Part I.</li>
+          <li>A Nanopore read observation model that accounts for uneven coverage and partial
+            (truncated) reads, which I checked against Oarfish, a recent tool built for long-read
+            data.</li>
+          <li>Strict one-shot test evaluation, where the held-out test sets stayed locked until all
+            models and evaluation rules were frozen.</li>
+        </ul>
+        <p>In total, the codebase has 29 Python files in <code>src/read2iso</code> (about 32,000 lines) and 2,030 unit tests.</p>
+      </section>
+
+      <section id="data-and-io" class="subsection">
+        <h3>Data, input format, and model outputs</h3>
+        <p>
+          Across the project, I use three datasets that all follow a multi-day replicate design:
+        </p>
+        <ul>
+          <li><strong>Simulated read benchmark (Part I):</strong> 25 held-out test datasets (5 conditions times 5 random seeds). Each dataset has 50 genes measured on days 0, 3, and 5 with 3 replicates per day (9 samples per gene), along with known ground-truth isoform proportions.</li>
+          <li><strong>Nanopore long-read neuronal dataset, GSE245324 (Part II main):</strong> 9 real biological samples from human stem cells differentiating into neurons (days 0, 3, and 5, with 3 replicates per day). After filtering, this gives 3,552 multi-isoform genes (9,398 known isoforms plus one pooled unknown/artifact bucket <code>UNK</code> per gene), split by chromosome into 3,227 development genes for training and 325 held-out genes for final testing.</li>
+          <li><strong>Illumina 5-day short-read dataset, GSE245323 (Part II companion):</strong> 24 samples from the same differentiation system measured on days 0, 1, 2, 3, and 5, mapped to 3,028 genes (2,755 development and 273 held-out).</li>
+        </ul>
+
+        <p>
+          Because Part I estimates proportions inside existing samples while Part II forecasts future days for unseen genes, the two models take different inputs and produce different outputs:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Stage</th><th scope="col">What goes into the model (Input)</th><th scope="col">What comes out (Output)</th><th scope="col">What the loss compares against</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Part I</strong><br>(Quantification per gene)</td>
+                <td>For one gene with <var>K</var> isoforms and 9 samples: one sparse read-by-isoform likelihood matrix <var>A<sub>s</sub></var> of shape <code>(R_s, K)</code> per sample <var>s</var>, plus each sample's day <var>t<sub>s</sub></var> &isin; {0, 3, 5}.</td>
+                <td>Estimated isoform proportion vector <var>&pi;<sub>s</sub></var> of length <var>K</var> for each of the 9 samples (non-negative, summing to 1).</td>
+                <td>The read likelihood matrices <var>A<sub>s</sub></var> themselves, plus penalties on replicate offsets and time smoothness.</td>
+              </tr>
+              <tr>
+                <td><strong>Part II</strong><br>(Forecasting unseen genes)</td>
+                <td>For a gene <var>g</var> with <var>K<sub>g</sub></var> known isoforms, using <strong>only day-0 and sequence data</strong>: pooled day-0 counts <code>(K_g + 1,)</code>, a 4-D day-0 gene summary, a <code>(K_g, 30)</code> table of transcript structure and DNA/RNA motif features, and (when applicable) a <code>(M_g, 24)</code> splice-site motif contrast table.</td>
+                <td>Forecasted proportion vectors <var>&pi;<sub>g</sub>(t)</var> of length <code>K_g + 1</code> (known isoforms plus <code>UNK</code>) at future days <var>t</var> = 3 and <var>t</var> = 5.</td>
+                <td>Observed isoform read-count vectors <var>n<sub>g,s</sub></var> of length <code>K_g + 1</code> in the day-3 and day-5 replicate samples (used only during training and final scoring).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          In detail, for Part II, the 30 per-isoform features combine 14 transcript structure annotations from SQANTI3 (such as transcript length, exon count, coding status, UTR lengths, and predicted nonsense-mediated decay) with 16 DNA/RNA sequence features extracted from GRCh38 around each splice junction (donor and acceptor motif scores, polypyrimidine tract fraction, exon and intron GC content, intron lengths, and densities of five RNA-binding protein motifs: RBFOX, PTBP, NOVA, HNRNPD, and SRSF). Appending each isoform's centered day-0 log-share gives the 31-number input vector per isoform.
+        </p>
+      </section>
+
+      <h3 id="loss">How the loss is calculated</h3>
+      <p>
+        Once a model outputs isoform proportions, I plug those proportions into a likelihood loss. In Part I, we observe individual aligned reads. For a single read <var>r</var>, its probability under proportion vector <var>&pi;</var> is a weighted sum over the isoforms:
+      </p>
+      <div class="eq">
+        <math display="block">
+          <semantics>
+            <mrow>
+              <mi>p</mi><mo stretchy="false">(</mo><mi>r</mi><mo>∣</mo><mi>π</mi><mo stretchy="false">)</mo><mo>=</mo>
+              <munder><mo>∑</mo><mi>k</mi></munder>
+              <msub><mi>π</mi><mi>k</mi></msub><mspace width="0.15em"></mspace>
+              <msub><mi>a</mi><mrow><mi>r</mi><mi>k</mi></mrow></msub>
+            </mrow>
+            <annotation encoding="application/x-tex">p(r\mid\pi)=\sum_k \pi_k\,a_{rk}</annotation>
+          </semantics>
+        </math>
+      </div>
+
+      <p>
+        In Part I, I fit one gene across all of its samples <var>s</var> at once. Each sample gets its day's shared log-ratio vector plus a small sample-specific offset, <math>
+          <semantics>
+            <mrow>
+              <msub><mi>π</mi><mi>s</mi></msub><mo>=</mo><mi mathvariant="normal">softmax</mi>
+              <mo stretchy="false">(</mo><mi>z</mi><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo>
+              <mo>+</mo><msub><mi>u</mi><mi>s</mi></msub><mo stretchy="false">)</mo>
+            </mrow>
+            <annotation encoding="application/x-tex">\pi_s=\operatorname{softmax}\!\left(z(t_s)+u_s\right)</annotation>
+          </semantics>
+        </math>, and I minimize the Part I loss <var>F</var>:
+      </p>
+      <div class="eq">
+        <math display="block">
+          <semantics>
+            <mrow>
+              <mi>F</mi><mo>=</mo><mo>−</mo><munder><mo>∑</mo><mi>s</mi></munder>
+              <munder><mo>∑</mo><mrow><mi>r</mi><mo>∈</mo><mi>s</mi></mrow></munder>
+              <mi mathvariant="normal">log</mi><mo stretchy="false">(</mo>
+              <munder><mo>∑</mo><mi>k</mi></munder>
+              <msub><mi>π</mi><mrow><mi>s</mi><mi>k</mi></mrow></msub><mspace width="0.15em"></mspace>
+              <msub><mi>a</mi><mrow><mi>r</mi><mi>k</mi></mrow></msub><mo stretchy="false">)</mo>
+              <mo>+</mo><mi>λ</mi><munder><mo>∑</mo><mi>s</mi></munder>
+              <msup><mrow><mo>‖</mo><msub><mi>u</mi><mi>s</mi></msub><mo>‖</mo></mrow><mn>2</mn></msup>
+              <mo>+</mo><mi mathvariant="normal">penalty</mi><mo stretchy="false">(</mo><mi>z</mi><mo stretchy="false">)</mo>
+            </mrow>
+            <annotation encoding="application/x-tex">F=-\sum_s\sum_{r\in s}\log\!\left(\sum_k\pi_{sk}\,a_{rk}\right)+\lambda\sum_s\lVert u_s\rVert^2+\operatorname{penalty}(z)</annotation>
+          </semantics>
+        </math>
+      </div>
+      <p>Each variable in Part I means the following:</p>
+      <ul>
+        <li><var>s</var> and <var>t<sub>s</sub></var>: <var>s</var> indexes the samples of the gene (9 samples total), and <var>t<sub>s</sub></var> &isin; {0, 3, 5} is the day when sample <var>s</var> was collected.</li>
+        <li><var>r</var> &isin; <var>s</var> and <var>k</var>: <var>r</var> indexes each sequencing read in sample <var>s</var>, and <var>k</var> &isin; {1, &hellip;, <var>K</var>} indexes the gene's isoforms.</li>
+        <li><var>a<sub>rk</sub></var>: the precomputed alignment likelihood of observing read <var>r</var> if it came from isoform <var>k</var> (for instance, <var>a<sub>rk</sub></var> = 0 if read <var>r</var> cannot align to isoform <var>k</var>).</li>
+        <li><var>z(t<sub>s</sub>)</var>: the shared log-ratio vector for day <var>t<sub>s</sub></var>, representing the underlying isoform state on that day across replicates.</li>
+        <li><var>u<sub>s</sub></var>: the replicate offset vector for sample <var>s</var>, allowing one biological replicate to differ slightly from other replicates on the same day.</li>
+        <li><var>&pi;<sub>sk</sub></var>: the model's estimated proportion for isoform <var>k</var> in sample <var>s</var>, produced by applying softmax to <var>z(t<sub>s</sub>) + u<sub>s</sub></var>.</li>
+        <li><var>&lambda;</var> &ge; 0: the replicate-sharing strength that pulls <var>u<sub>s</sub></var> toward zero. When &lambda; = 0 and there is no time penalty, each sample fits completely on its own and reproduces plain EM.</li>
+        <li><code>penalty(z)</code>: the time-regularization term on <var>z(t)</var>, which is zero for basic replicate sharing (one free vector per day), a roughness penalty for the spline, a prior penalty for the Gaussian process, and weight decay for the neural ODE.</li>
+      </ul>
+
+      <p>
+        In Part II, the model forecasts future proportion vectors <var>&pi;<sub>g</sub>(t<sub>s</sub>)</var> from day-0 and sequence inputs, and I train one shared network across all training genes <var>g</var> by minimizing <var>&#8466;</var>:
+      </p>
+      <div class="eq">
+        <math display="block">
+          <semantics>
+            <mtable columnalign="right left" columnspacing="0.3em" rowspacing="0.6em" displaystyle="true">
+              <mtr><mtd><mi>ℒ</mi></mtd><mtd>
+                <mo>=</mo><mo>−</mo><mfrac><mn>1</mn><msub><mi>N</mi><mtext>reads</mtext></msub></mfrac>
+                <munder><mo>∑</mo><mi>g</mi></munder>
+                <munder><mo>∑</mo><mrow><mi>s</mi><mo>:</mo><msub><mi>t</mi><mi>s</mi></msub><mo>∈</mo><mo>{</mo><mn>3</mn><mo>,</mo><mn>5</mn><mo>}</mo></mrow></munder>
+                <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">DirMult</mi>
+                <mo stretchy="false">(</mo><msub><mi>n</mi><mrow><mi>g</mi><mo>,</mo><mi>s</mi></mrow></msub><mo>∣</mo>
+                <msub><mi>π</mi><mi>g</mi></msub><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo><mo>,</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
+              </mtd></mtr>
+              <mtr><mtd></mtd><mtd>
+                <mspace width="1em"></mspace><mo>+</mo><mi>α</mi><munder><mo>∑</mo><mi>s</mi></munder>
+                <msup><mrow><mo>‖</mo><mi>c</mi><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo><mo>−</mo>
+                  <msub><mover accent="true"><mi>c</mi><mo>^</mo></mover><mi>s</mi></msub><mo>‖</mo></mrow><mn>2</mn></msup>
+                <mo>+</mo><mi>β</mi><mo>∫</mo>
+                <msup><mrow><mo>‖</mo><mfrac><mrow><mi mathvariant="normal">d</mi><mi>c</mi></mrow>
+                  <mrow><mi mathvariant="normal">d</mi><mi>t</mi></mrow></mfrac><mo>‖</mo></mrow><mn>2</mn></msup>
+                <mspace width="0.17em"></mspace><mi mathvariant="normal">d</mi><mi>t</mi>
+              </mtd></mtr>
+            </mtable>
+            <annotation encoding="application/x-tex">\begin{aligned}
+\mathcal{L} &amp;= -\frac{1}{N_{\mathrm{reads}}}\sum_g\sum_{s:\,t_s\in\{3,5\}}\log\operatorname{DirMult}\!\left(n_{g,s}\mid\pi_g(t_s),\phi\right) \\
+&amp;\quad +\alpha\sum_s\left\lVert c(t_s)-\hat{c}_s\right\rVert^2
++\beta\int\left\lVert\frac{\mathrm dc}{\mathrm dt}\right\rVert^2\,\mathrm dt
+\end{aligned}</annotation>
+          </semantics>
+        </math>
+      </div>
+      <p>
+        Why use a Dirichlet-multinomial (<code>DirMult</code>) instead of a plain multinomial? A plain multinomial assumes every replicate on day <var>t</var> draws reads from the exact same proportions <var>&pi;</var>, which treats high-depth genes as way more certain than real biological replicates actually are. Instead, the Dirichlet-multinomial is a two-step model: each replicate first draws its own slightly noisy proportion vector <var>p<sub>s</sub></var> &sim; Dirichlet(<var>&phi;&pi;</var>) centered at <var>&pi;</var>, and then draws its <var>N</var> read counts <var>n</var> &sim; Multinomial(<var>N, p<sub>s</sub></var>). Integrating out <var>p<sub>s</sub></var> gives a closed-form log-likelihood in terms of the Gamma function &Gamma;(&middot;):
+      </p>
+      <div class="eq">
+        <math display="block">
+          <semantics>
+            <mrow>
+              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">DirMult</mi>
+              <mo stretchy="false">(</mo><mi>n</mi><mo>∣</mo><mi>π</mi><mo>,</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
+              <mo>=</mo>
+              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
+              <mo>−</mo>
+              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>N</mi><mo>+</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
+              <mo>+</mo>
+              <munder><mo>∑</mo><mi>k</mi></munder>
+              <mo stretchy="false">[</mo>
+              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><msub><mi>n</mi><mi>k</mi></msub><mo>+</mo><mi>ϕ</mi><msub><mi>π</mi><mi>k</mi></msub><mo stretchy="false">)</mo>
+              <mo>−</mo>
+              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>ϕ</mi><msub><mi>π</mi><mi>k</mi></msub><mo stretchy="false">)</mo>
+              <mo stretchy="false">]</mo>
+              <mo>+</mo><mi mathvariant="normal">const</mi><mo stretchy="false">(</mo><mi>n</mi><mo stretchy="false">)</mo>
+            </mrow>
+            <annotation encoding="application/x-tex">\log\operatorname{DirMult}(n\mid\pi,\phi)=\log\Gamma(\phi)-\log\Gamma(N+\phi)+\sum_k\bigl[\log\Gamma(n_k+\phi\pi_k)-\log\Gamma(\phi\pi_k)\bigr]+\operatorname{const}(n)</annotation>
+          </semantics>
+        </math>
+      </div>
+      <p>Each variable in Part II means the following:</p>
+      <ul>
+        <li><var>g</var> and <var>s</var>: <var>g</var> indexes the training genes, and <var>s</var> indexes the samples (in the data term, only future target samples at <var>t<sub>s</sub></var> &isin; {3, 5} are scored, since day 0 is given as input).</li>
+        <li><var>n<sub>g,s</sub></var> and <var>N</var>: <var>n<sub>g,s</sub></var> = (<var>n<sub>g,s,1</sub></var>, &hellip;, <var>n<sub>g,s,K<sub>g</sub>+1</sub></var>) is the observed isoform read-count vector for gene <var>g</var> in sample <var>s</var>, and <var>N</var> = &sum;<sub><var>k</var></sub> <var>n<sub>k</sub></var> is that gene's total reads in sample <var>s</var>.</li>
+        <li><var>N<sub>reads</sub></var>: the total number of target reads summed across all genes and target samples in the batch, which scales the data loss to average nats per read.</li>
+        <li><var>&pi;<sub>g</sub>(t<sub>s</sub>)</var>: the model's forecasted proportion vector for gene <var>g</var> at time <var>t<sub>s</sub></var>.</li>
+        <li><var>&phi;</var> &gt; 0: the Dirichlet-multinomial concentration parameter (estimated once on training data, &phi; &approx; 203.2). Larger &phi; means less replicate-to-replicate noise, and as &phi; &rarr; &infin; it reduces to a plain multinomial.</li>
+        <li><var>c(t)</var> and <var>&#265;<sub>s</sub></var>: <var>c(t)</var> &isin; &#8477;<sup>2</sup> is the shared 2-D differentiation clock integrated by the neural ODE from <var>c(0)</var> = (0, 0), and <var>&#265;<sub>s</sub></var> &isin; &#8477;<sup>2</sup> is the 2-D PCA coordinate of training sample <var>s</var> that anchors the clock's axes.</li>
+        <li><var>&alpha;</var> and <var>&beta;</var>: regularization weights where <var>&alpha;</var> keeps <var>c(t<sub>s</sub>)</var> close to <var>&#265;<sub>s</sub></var> (averaged across samples in the code) and <var>&beta;</var> penalizes the squared speed of <var>c(t)</var> so the clock trajectory stays short and non-stiff.</li>
+      </ul>
+      <p>
+        I train the network with AdamW, early stopping, and 5-fold cross-validation by chromosome, and my final forecast averages the predicted probability vectors across all 5 fold models.
+      </p>
+    </section>
+
+    <section id="results">
+      <h2>Results</h2>
+      <p>To evaluate the models, I use three main metrics:</p>
+      <ul>
+        <li>Error: the mean absolute difference between estimated and true &pi; (used in Part I, where ground truth is known).</li>
+        <li>Switch recall: the fraction of true sudden isoform switches that a method still detects (Part I).</li>
+        <li>Gap closed: held-out log-likelihood scaled so that keeping day 0 unchanged gives 0%, and an oracle that knows the sample's true day-3 and day-5 proportions gives 100% (Part II).</li>
+      </ul>
+      <p>All comparisons use paired bootstrap 95% confidence intervals.</p>
+
+      <section id="part1-results" class="subsection">
+        <h3>Part I: simulated data (25 test datasets)</h3>
+        <p>Here are the results in the hardest simulated setting, where genes have both few reads and high read ambiguity:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Metric</th><th class="num col-sota">EM (SOTA)</th><th class="num col-ours">Replicate sharing (final)</th><th class="num">Two-stage</th><th class="num">Spline</th><th class="num">Gaussian process</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Error (lower is better)</td><td class="num col-sota">0.221</td><td class="num col-ours">0.140</td><td class="num">0.144</td><td class="num">0.127</td><td class="num">0.116</td></tr>
+              <tr><td>Switch recall (higher is better)</td><td class="num col-sota">0.47</td><td class="num col-ours">0.55</td><td class="num">0.48</td><td class="num">0.39</td><td class="num">0.19</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Standard tools like RSEM and Oarfish run EM on one sample at a time, so I use EM as my
+          baseline reference. In this hard setting, replicate sharing lowers EM's error by 0.081
+          (from 0.221 down to 0.140, a 37% relative reduction) and also raises switch recall from
+          0.47 to 0.55. Two-stage replicate
+          sharing gets a similar error (0.144) and switch recall (0.48). On the other hand, the
+          spline and Gaussian process get lower overall error, but they do this by smoothing out
+          sharp transitions, which drops switch recall to 0.39 and 0.19. Overall, H1 and H4 were
+          supported, H2 showed that joint and two-stage fitting perform similarly, and H3 was
+          inconclusive because the per-gene neural ODE failed my pre-test solver check and was left
+          out before opening the test set.
+        </p>
+        <figure class="report-figure" id="figure-1">
+          <a class="figure-link" href="figures/fig01_part1_m5_test_verdicts.svg"><img src="figures/fig01_part1_m5_test_verdicts.svg" alt="Mean gene error for five methods in five settings. With low depth and high ambiguity, error is 0.221 for EM and 0.140 for replicate sharing." loading="lazy"></a>
+          <figcaption><strong>Figure 1.</strong> Each row averages five simulated test datasets under one condition. Comparing across a row shows how the five methods perform on the exact same data, where darker cells mean higher error.
+            <span class="figure-files"><a href="figures/detail/fig01_part1_m5_test_verdicts.svg">Full analysis</a> · <a href="figures/fig01_part1_m5_test_verdicts.png" download>300 DPI PNG</a></span>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section id="part2-results" class="subsection">
+        <h3>Part II: forecasting 325 unseen genes (real data)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Model</th><th class="num">Gap closed</th></tr></thead>
+            <tbody>
+              <tr><td>No change from day 0</td><td class="num">0.0%</td></tr>
+              <tr><td>No change, with day 0 denoised</td><td class="num">3.0%</td></tr>
+              <tr><td>My model without sequence features</td><td class="num">16.7%</td></tr>
+              <tr><td>My model with sequence features shuffled between genes</td><td class="num">27.0%</td></tr>
+              <tr class="row-primary"><td>My model, neural ODE (final)</td><td class="num">31.4%</td></tr>
+              <tr class="row-sota"><td>Direct regression without the ODE (strongest baseline)</td><td class="num">32.1%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          There is no published tool designed for this exact forecasting task. Tools like Oarfish
+          measure isoform proportions from reads in an existing sample, but they do not predict how
+          proportions will change at future time points. Because of this, my strongest baseline is a
+          direct neural regression trained on the exact same day-0 and sequence features without an
+          ODE.
+        </p>
+        <p>
+          As shown in the table, the biological sequence features clearly help. My model beats the
+          shuffled-sequence control (31.4% vs. 27.0%), which shows that the gain comes from actual
+          sequence signals on unseen chromosomes rather than just adding extra parameters. However,
+          the neural ODE did not beat direct regression (31.4% vs. 32.1%). I saw the same result on
+          the 5-day short-read dataset, where the neural ODE closed 14.7% of the gap compared to
+          17.1% for direct regression. Separately, when I tested my Nanopore read model on 36
+          held-out genes, its coverage estimates matched Oarfish's coverage mode closely (0.9995
+          correlation), and adding partial-read correction cut the 95th-percentile difference from
+          truncation-aware Oarfish from 28.1 down to 17.1 percentage points (and from 29.8 down to
+          15.9 points compared to raw alignment weights).
+        </p>
+        <figure class="report-figure" id="figure-2">
+          <a class="figure-link" href="figures/fig02_part2_layera_dev_vs_conf.svg"><img src="figures/fig02_part2_layera_dev_vs_conf.svg" alt="Gap closed on development and held-out genes for six models. On held-out genes, the neural ODE closes 31.4% of the gap and direct regression closes 32.1%." loading="lazy"></a>
+          <figcaption><strong>Figure 2.</strong> Day-3 and day-5 forecasts are evaluated together. On the development cross-validation split, the neural ODE beat direct regression by 1.7 percentage points, but on the 325 held-out genes, direct regression finished 0.7 points ahead.
+            <span class="figure-files"><a href="figures/detail/fig02_part2_layera_dev_vs_conf.svg">Full analysis</a> · <a href="figures/fig02_part2_layera_dev_vs_conf.png" download>300 DPI PNG</a></span>
+          </figcaption>
+        </figure>
+
+        <details>
+          <summary>Additional figures</summary>
+          <figure class="report-figure" id="figure-3">
+            <a class="figure-link" href="figures/fig03_unk_decomposition_and_s3.svg"><img src="figures/fig03_unk_decomposition_and_s3.svg" alt="The artifact component accounts for most of the unknown read share on days 0, 3 and 5. The isoform component rises from 1.7% to 3.1% of all reads." loading="lazy"></a>
+            <figcaption><strong>Figure 3.</strong> Each bar shows the average share of reads landing in the pooled unknown (UNK) bucket, split into technical artifacts vs. unmodeled isoforms. In a separate dropout test where I hid known isoforms in 243 genes, my model lowered UNK mean absolute error from 0.071 (day-0 persistence) to 0.060.
+              <span class="figure-files"><a href="figures/detail/fig03_unk_decomposition_and_s3.svg">Full analysis</a> · <a href="figures/fig03_unk_decomposition_and_s3.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+          <figure class="report-figure" id="figure-4">
+            <a class="figure-link" href="figures/fig04_fiveday_gse245323_dynamics.svg"><img src="figures/fig04_fiveday_gse245323_dynamics.svg" alt="Direct regression closes more of the gap than the neural ODE on days 1, 2, 3 and 5 of the held-out five-day dataset." loading="lazy"></a>
+            <figcaption><strong>Figure 4.</strong> Across all four forecast horizons on the 5-day dataset, direct regression closes 17.1% of the gap while the neural ODE closes 14.7%. The linked full analysis also shows the interpolation test where day 2 was held out during training.
+              <span class="figure-files"><a href="figures/detail/fig04_fiveday_gse245323_dynamics.svg">Full analysis</a> · <a href="figures/fig04_fiveday_gse245323_dynamics.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+          <figure class="report-figure" id="figure-5">
+            <a class="figure-link" href="figures/fig05_layerb_coordination_truncation.svg"><img src="figures/fig05_layerb_coordination_truncation.svg" alt="For phase 1 estimates, partial-read correction reduces the 95th-percentile difference from truncation-aware Oarfish from 28.11 to 17.14 percentage points." loading="lazy"></a>
+            <figcaption><strong>Figure 5.</strong> Comparing both phase-1 read models against truncation-aware Oarfish across 324 gene-sample pairs. Adding partial-read correction lowers the median difference from 1.38 to 1.09 percentage points, and makes a much bigger difference on the worst 5% of cases (28.11 down to 17.14 points).
+              <span class="figure-files"><a href="figures/detail/fig05_layerb_coordination_truncation.svg">Full analysis</a> · <a href="figures/fig05_layerb_coordination_truncation.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+          <figure class="report-figure" id="figure-6">
+            <a class="figure-link" href="figures/fig06_part1_pr_and_diagnostics.svg"><img src="figures/fig06_part1_pr_and_diagnostics.svg" alt="A precision–recall plot for EM and replicate sharing. Across the five thresholds, replicate sharing detects a greater fraction of true switches and a greater fraction of its detections are correct." loading="lazy"></a>
+            <figcaption><strong>Figure 6.</strong> Precision and recall for detecting isoform switches across five threshold settings, from 0.02 on the right to 0.10 on the left. Raising the threshold cuts down false positives for both methods, while replicate sharing stays higher on both precision and recall than EM.
+              <span class="figure-files"><a href="figures/detail/fig06_part1_pr_and_diagnostics.svg">Full analysis</a> · <a href="figures/fig06_part1_pr_and_diagnostics.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+        </details>
+
+        <section id="embedding-views" class="subsection embedding-views">
+          <h3>Inside the trained embedding</h3>
+          <figure class="report-figure" id="figure-7">
+            <a class="figure-link" href="figures/fig07_isoform_embedding.svg"><img src="figures/fig07_isoform_embedding.svg" alt="The first two principal components explain 9.1% of the variation in observed day-5 share changes for raw inputs and 29.1% for the trained isoform embedding." loading="lazy"></a>
+            <figcaption><strong>Figure 7.</strong> Each hexagon shows the average day-0 to day-5 change in share for at least five nearby isoforms. Teal hexagons show where isoforms lose share, and rust hexagons show where isoforms gain share. Both panels plot the exact same development isoforms on the same color scale, using each space's first two principal components in standard deviations (SD).
+              <span class="figure-files"><a href="figures/fig07_isoform_embedding.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+          <p>To see what the network actually learned, I compared the raw 31-D isoform inputs against the 24-D hidden layer inside my trained model. In the trained embedding, just the first two PCA components already capture a clear gradient and explain 29.1% of the variance in observed day-5 share changes, compared to 9.1% for the first two components of the raw inputs. When I add the third PCA component, the raw-input linear fit rises from 9.1% to 24.3%, while the embedding stays at 29.1%. One thing to keep in mind is that these linear fits are measured on the development genes used to train the embedding, whereas Figure 2 shows true out-of-sample forecasting on unseen genes.</p>
+
+          <section id="embedding-cloud" class="embedding-view">
+            <h4>Morphing 3D point cloud</h4>
+            <p>You can track all 9,398 isoforms as they move from the 3-D raw PCA space to the 3-D trained embedding space. Move the slider to morph between the two spaces, and drag the plot (or use the arrow keys) to rotate it.</p>
+            <div class="plot-tools"><label class="morph-control">Raw (0) ↔ Embedded (1) <input id="cloud-morph" type="range" min="0" max="1" step=".01" value="0"><output for="cloud-morph" id="morph-value">0.00</output></label><label>Zoom <input class="plot-zoom" type="range" min="0.75" max="3" step="0.05" value="1.6" aria-label="Zoom point cloud"></label><button type="button" class="reset-view">Reset view</button></div>
+            <canvas id="cloud-canvas" tabindex="0" aria-label="Isoform point cloud, colored by observed change in share. Drag or use arrow keys to rotate.">Isoform point cloud, colored by observed change in share</canvas>
+            <div class="shift-legend"><span>−20 pp</span><i aria-hidden="true"></i><span>+20 pp</span><span>Observed isoform share change · hollow gray dots have masked outcomes</span></div>
+            <p class="plot-note">The PCA axes and alignment are fit on the 8,601 development isoforms, and the 797 held-out confirmation isoforms are projected into the same coordinates with their day-5 outcomes kept masked.</p>
+            <details><summary>How the spaces are aligned</summary>
+              <p>I center each 3-D space and scale it to a root-mean-square radius of 1 on the development isoforms. Since PCA axis signs are arbitrary, I check handedness first and then fit a Procrustes rotation to align the raw PCA cloud onto the trained embedding cloud. At zoom = 1, every point stays inside the frame at any rotation angle.</p>
+            </details>
+            <noscript><p>Enable JavaScript to use the point cloud.</p></noscript>
+          </section>
+        </section>
+      </section>
+    </section>
+
+    <section id="conclusion">
+      <h2>Conclusion so far</h2>
+      <p>
+        Overall, my experiments lead to three main conclusions. First, sharing information across
+        samples helps a lot when reads are sparse or ambiguous, and it does so without washing out
+        sudden isoform switches. However, that gain comes from pooling replicates on the same day,
+        not from smoothing across time. Second, sequence features genuinely help forecast how unseen
+        genes change during differentiation, but with only three to five time points, a constrained
+        neural ODE does not beat a simpler direct regression. Lastly, on real long-read data, how I
+        model partial reads and read likelihoods matters much more than which time model I pick.
+      </p>
+      <section id="limitations" class="subsection">
+        <h3>Limitations</h3>
+        <ul>
+          <li>All of my real data come from one neuronal differentiation system (one cell line and lab), even though it was sequenced with both Nanopore and Illumina platforms.</li>
+          <li>Every sample is bulk RNA-seq, which mixes millions of cells together, so my estimates only reflect cell-population averages.</li>
+          <li>The held-out confirmation sets are relatively small (325 genes in Layer A, 273 in the 5-day set, and 36 in read-level Layer B), so several confidence intervals are still wide.</li>
+        </ul>
+      </section>
+    </section>
+
+    <section id="next">
+      <h2>Remaining work and next steps</h2>
+      <p>
+        All of my planned implementation and one-shot confirmation plans are now done. For the
+        rest of the semester, my remaining work is to do a final pass over this report and run a
+        final check of the full test suite.
+      </p>
+      <p>By the end of the project, my main deliverables are:</p>
+      <ul>
+        <li>a synthetic benchmark showing when sharing information across samples helps and when time smoothing hurts switch detection,</li>
+        <li>a sequence-based model that forecasts isoform changes on unseen genes from day-0 data,</li>
+        <li>empirical evidence that a continuous-time neural ODE does not beat direct regression on short, sparse bulk time series, and</li>
+        <li>a clean, reproducible Python codebase with automated tests.</li>
+      </ul>
+      <p>If I have extra time, I also want to try three follow-up ideas:</p>
+      <ul>
+        <li>use simulation to find out how many time points a neural ODE actually needs before it beats direct regression,</li>
+        <li>add uncertainty intervals around the estimated isoform proportions, and</li>
+        <li>swap my hand-crafted sequence features for pretrained genomic language model embeddings.</li>
+      </ul>
+      <p>
+        Since I have already unmasked and evaluated the held-out test sets once, any new experiments
+        on those genes will be clearly marked as post-hoc exploratory analysis. Looking further
+        ahead, applying this setup to single-cell long-read time series with denser time points
+        would give the ODE model the time resolution that bulk 3-point data cannot provide.
+      </p>
+    </section>
+
+    <section id="references">
+      <h2>References</h2>
+      <ol>
+        <li>Chen et al. (2018). <a href="https://arxiv.org/abs/1806.07366">Neural Ordinary Differential Equations</a>. NeurIPS.</li>
+        <li>Vinyard et al. (2025). <a href="https://doi.org/10.1038/s42256-025-01150-3">Learning cell dynamics with neural differential equations</a>. Nature Machine Intelligence.</li>
+        <li>Zare Jousheghani, Singh &amp; Patro (2025). <a href="https://doi.org/10.1093/bioinformatics/btaf240">Oarfish: enhanced probabilistic modeling for long-read transcriptome quantification</a>. Bioinformatics.</li>
+        <li>Huang &amp; Sanguinetti (2016). <a href="https://doi.org/10.1093/bioinformatics/btw364">Statistical modeling of isoform splicing dynamics from RNA-seq time series data</a>. Bioinformatics.</li>
+        <li>Li &amp; Dewey (2011). <a href="https://doi.org/10.1186/1471-2105-12-323">RSEM: accurate transcript quantification from RNA-Seq data</a>. BMC Bioinformatics.</li>
+        <li>Uli&#263;evi&#263; et al. (2024). <a href="https://doi.org/10.1038/s44320-024-00039-4">Uncovering the dynamics and consequences of RNA isoform changes during neuronal differentiation</a>. Molecular Systems Biology. Data: <a href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE245324">GSE245324</a>, <a href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE245323">GSE245323</a>.</li>
+      </ol>
+    </section>
   </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>From Reads to Isoform Dynamics</span>
+      <span><a href="https://dkunlee.github.io/read2iso-report/">dkunlee.github.io/read2iso-report</a></span>
+    </div>
+  </footer>
+  <script src="embeddings/data.js"></script>
+  <script src="embeddings/views.js"></script>
 </body>
 </html>
