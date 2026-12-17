@@ -3,526 +3,1554 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>From Reads to Isoform Dynamics</title>
-  <meta name="description" content="Progress report for read2iso: estimating and forecasting RNA isoform proportions over time from sequencing reads.">
+  <title>From Reads to Causal Isoform Dynamics — read2iso Final Report</title>
+  <meta name="description" content="Final report for read2iso and read2iso-Cell: from estimating RNA isoform fractions out of ambiguous sequencing reads (M01–M10) to building a five-stage differentiable virtual cell and therapeutic design engine (M11–M18B).">
   <link rel="canonical" href="https://dkunlee.github.io/read2iso-report/">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="demos/demos.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
   <header class="site-header">
     <div class="masthead">
-      <span class="project-name">read<i>2</i>iso</span>
-      <div class="publication"><span>Progress report</span><time datetime="2026-11-21">November 21, 2026</time></div>
+      <a class="project-name project-home" href="index.html">read<i>2</i>iso</a>
+      <div class="masthead-right">
+        <a class="report-switch report-switch-inline" href="mid-progress.html"><span>Mid-Progress Report</span><span class="arrow" aria-hidden="true">&rarr;</span></a>
+        <div class="publication"><span>Final report · Dongkun Lee</span><time datetime="2026-12-17">December 17, 2026</time></div>
+      </div>
     </div>
     <div class="opening">
       <div>
-        <h1>From Reads to <em>Isoform Dynamics</em></h1>
-        <p class="subtitle">Estimating and forecasting RNA isoform proportions over time from sequencing reads.</p>
+        <h1>From Reads to <em>Causal Isoform Dynamics</em></h1>
+        <p class="subtitle">How I estimated and forecasted RNA isoform shares from partial sequencing reads (<code>phase 1</code>), and then extended that engine into a five-stage virtual cell for predicting interventions and designing therapies (<code>phase 2</code>).</p>
       </div>
       <figure class="isoforms">
         <div class="tracks" role="img" aria-label="Two isoforms have the same outer segments. In the middle, isoform 1 has segment A and isoform 2 has segment B.">
           <span>Isoform 1</span><span class="segment">shared</span><b class="variant">A</b><span class="segment">shared</span>
           <span>Isoform 2</span><span class="segment">shared</span><b class="variant alternate">B</b><span class="segment">shared</span>
         </div>
-        <figcaption>If a read lands in segment A, we know it came from isoform 1. If it only covers a shared segment, it could have come from either isoform.</figcaption>
+        <figcaption>One gene can produce multiple isoforms that share outer exons and differ in the middle. If a sequencing read covers segment A, it came from isoform 1. If it only covers a shared segment, it could belong to either isoform.</figcaption>
       </figure>
     </div>
   </header>
 
   <div class="report-layout">
     <nav class="contents" aria-label="Report sections">
+      <a class="report-switch" href="mid-progress.html"><span>Mid-Progress Report (Nov 2026)</span><span class="arrow" aria-hidden="true">&rarr;</span></a>
       <h2>Contents</h2>
       <ol>
-        <li><a href="#overview">Problem</a></li>
-        <li><a href="#proposal-and-pivot">Goal</a></li>
-        <li><a href="#methods">Approach</a></li>
-        <li><a href="#results">Results</a></li>
-        <li><a href="#conclusion">Conclusion</a></li>
-        <li><a href="#next">Next steps</a></li>
+        <li><a href="#problem">The biological puzzle</a></li>
+        <li><a href="#phase1">Original proposal: Parts I &amp; II</a></li>
+        <li><a href="#part3">Part III: read2iso-Cell simulator</a></li>
+        <li><a href="#part4">Part IV: Applying the model to therapies</a></li>
+        <li><a href="#accomplishments">Built vs. borrowed</a></li>
+        <li><a href="#contributions">Contributions &amp; future work</a></li>
       </ol>
       <ul>
-        <li><a href="#embedding-views">Embedding views</a></li>
+        <li><a href="#embedding-cloud">3D isoform cloud</a></li>
+        <li><a href="#demo-etd2rk">Live ETD2RK simulator</a></li>
+        <li><a href="#demo-cart">Live CAR-T topology</a></li>
         <li><a href="#references">References</a></li>
       </ul>
     </nav>
 
-  <main id="main-content">
+    <main id="main-content">
 
-    <section id="overview">
-      <h2>Problem</h2>
-      <p>
-        A single gene can produce several slightly different versions of its RNA, called isoforms,
-        that still share most of their sequence. In practice, sequencing reads often cover only part
-        of an RNA molecule instead of the whole transcript from start to end. In short-read RNA-seq,
-        molecules are broken into short pieces, and even in long-read Nanopore sequencing, many reads
-        are cut off early. Because of this, when a read lands in a shared region, it could have come
-        from more than one isoform, so I cannot just count reads per isoform.
-      </p>
-      <p>
-        In other words, finding isoform proportions is a mixture estimation problem. For each gene,
-        the unknowns are the isoform proportions &pi;, which are non-negative numbers that add up to
-        1. Each read has a likelihood of coming from each isoform, and standard tools estimate &pi;
-        with Expectation-Maximization (EM) on one sample at a time.
-      </p>
-      <p>
-        My real data come from human stem cells turning into neurons, measured on days 0, 3, and 5
-        with three biological replicates per day using Nanopore long-read sequencing, along with a
-        second short-read dataset that also includes days 1 and 2. Running EM on each sample
-        separately creates two problems. First, when a sample only has a small number of informative
-        reads, its estimate gets noisy. Second, isoform proportions change over time, sometimes very
-        sharply, so simple smoothing across days can wash out real biological switches.
-      </p>
-    </section>
-
-    <section id="proposal-and-pivot">
-      <h2>Goal</h2>
-      <p>
-        Originally, my project aimed to test whether fitting a neural ODE jointly with the read
-        likelihood across all time points could give better estimates when reads are sparse, while
-        still keeping sudden isoform switches. I set up four hypotheses to test:
-      </p>
-      <ol>
-        <li>H1: Fitting samples together gives lower error than single-sample EM when reads are sparse or ambiguous.</li>
-        <li>H2: Fitting everything jointly works better than estimating proportions first and fitting a trend afterward.</li>
-        <li>H3: A neural ODE models these time changes better than simpler smoothers like splines or Gaussian processes.</li>
-        <li>H4: Sharing information across samples still preserves sudden switches.</li>
-      </ol>
-      <p>
-        One thing to note, however, is that two early results made me to adjust my plan. First,
-        fitting a separate neural ODE to each gene was not numerically reliable. Because each gene
-        only had a few time points, the optimizer took advantage of numerical errors inside the
-        fixed-step ODE solver, and in 9 out of 22 validation fits the solution fell apart when I
-        re-checked it with an accurate solver. Second, when I tested realistic simulated Nanopore
-        reads where many reads only cover one end of the molecule, modeling partial reads properly
-        mattered about 22 times more than choosing between different time smoothers.
-      </p>
-      <p>Because of this, I split the project into two parts:</p>
-      <ul>
-        <li>Part I finishes my original question on a frozen simulated benchmark. Using decision
-          rules that I locked in advance, I evaluated all reliable methods once on 25 held-out test
-          datasets.</li>
-        <li>Part II trains one shared model across 3,227 development genes instead of fitting one
-          ODE per gene. It uses day-0 counts and each gene's DNA and RNA sequence features to
-          forecast day-3 and day-5 proportions, and I tested it once on 325 held-out genes that the
-          model had never seen.</li>
-      </ul>
-    </section>
-
-    <section id="methods">
-      <h2>Approach</h2>
-      <p>
-        My approach is straightforward. In Part I, I combine the per-read mixture likelihood with a
-        model of how &pi; changes across samples and fit them together with penalized maximum
-        likelihood in PyTorch. In Part II, I train a shared forecasting model on isoform counts
-        using sequence features, and I also test a partial-read observation model directly on real
-        Nanopore alignments.
-      </p>
-
-      <section id="timeline" class="subsection">
-        <h3>What I have implemented</h3>
-        <ul>
-          <li>A read simulator with known ground truth, along with the baselines: single-sample EM,
-            replicate sharing, two-stage replicate sharing, splines, Gaussian processes, and the
-            per-gene neural ODE tested during validation.</li>
-          <li>A joint solver using L-BFGS in float64. When I turn the sharing penalty off, it gives
-            the same result as plain per-sample EM.</li>
-          <li>The Part II sequence forecasting model. All genes share one 2-D latent ODE that acts
-            like a common differentiation clock, while each gene's response and relaxation rate are
-            predicted from its sequence features. Bounding the relaxation rates keeps the ODE stable
-            and fixes the solver issues I ran into in Part I.</li>
-          <li>A Nanopore read observation model that accounts for uneven coverage and partial
-            (truncated) reads, which I checked against Oarfish, a recent tool built for long-read
-            data.</li>
-          <li>Strict one-shot test evaluation, where the held-out test sets stayed locked until all
-            models and evaluation rules were frozen.</li>
-        </ul>
-        <p>In total, the codebase has 29 Python files in <code>src/read2iso</code> (about 32,000 lines) and 2,030 unit tests.</p>
-      </section>
-
-      <section id="data-and-io" class="subsection">
-        <h3>Data, input format, and model outputs</h3>
+      <!-- ================================================================ -->
+      <!-- SECTION 1: THE BIOLOGICAL PUZZLE                                 -->
+      <!-- ================================================================ -->
+      <section id="problem">
+        <h2>The biological puzzle</h2>
         <p>
-          Across the project, I use three datasets that all follow a multi-day replicate design:
+          Inside every human cell, DNA is copied into working messages called <strong>RNA</strong>,
+          which the cell uses as instructions to build proteins. A single gene does not just make
+          one fixed RNA message. When the cell edits a raw RNA copy — a process called
+          <strong>alternative splicing</strong> — it can keep or skip different middle sections
+          (called <strong>exons</strong>). The different edited versions that come from the same
+          gene are called <strong>isoforms</strong>. Even though two isoforms from the same gene
+          share most of their text, swapping one exon can change how fast the RNA breaks down,
+          whether it makes a working protein at all, where that protein travels inside the cell, or
+          whether a cancer drug can still recognize it on the cell surface.
+        </p>
+        <p>
+          To measure how much of each isoform a cell is making, biologists run
+          <strong>RNA sequencing</strong>, which reads pieces of RNA molecules as digital text
+          called <strong>reads</strong>. There are two common ways to do this:
         </p>
         <ul>
-          <li><strong>Simulated read benchmark (Part I):</strong> 25 held-out test datasets (5 conditions times 5 random seeds). Each dataset has 50 genes measured on days 0, 3, and 5 with 3 replicates per day (9 samples per gene), along with known ground-truth isoform proportions.</li>
-          <li><strong>Nanopore long-read neuronal dataset, GSE245324 (Part II main):</strong> 9 real biological samples from human stem cells differentiating into neurons (days 0, 3, and 5, with 3 replicates per day). After filtering, this gives 3,552 multi-isoform genes (9,398 known isoforms plus one pooled unknown/artifact bucket <code>UNK</code> per gene), split by chromosome into 3,227 development genes for training and 325 held-out genes for final testing.</li>
-          <li><strong>Illumina 5-day short-read dataset, GSE245323 (Part II companion):</strong> 24 samples from the same differentiation system measured on days 0, 1, 2, 3, and 5, mapped to 3,028 genes (2,755 development and 273 held-out).</li>
+          <li><strong>Short-read sequencing (Illumina):</strong> RNA molecules are chopped into
+            short fragments before reading, so most reads cover only a small slice of a message.</li>
+          <li><strong>Long-read sequencing (Oxford Nanopore, or ONT, and PacBio):</strong> machines
+            read single RNA molecules directly without chopping them up. Even so, many ONT reads
+            still break off early near one end (called <strong>5&prime;-truncation</strong>) before
+            reaching the full length of the molecule.</li>
+        </ul>
+        <p>
+          Because of this, most short reads and many ONT reads land inside the shared regions shown
+          in the diagram above. If a read only covers a shared exon, I cannot tell which isoform it
+          came from by simple counting. Instead, I have to solve a mixture problem. For each gene
+          in a sample, the unknown quantities are the <strong>isoform proportions</strong> (also
+          called <strong>relative abundances</strong> and written as <strong>&pi;</strong>): a list
+          of non-negative fractions that add up to 1 — for example, 70% Isoform 1 and 30% Isoform 2
+          (&pi; = [0.70, 0.30]).
+        </p>
+        <p>
+          Standard tools such as <strong>RSEM</strong> (Li &amp; Dewey, 2011) for short reads and
+          <strong>Oarfish</strong> (Zare Jousheghani et al., 2025) for long reads estimate &pi;
+          using <strong>Expectation-Maximization (EM)</strong> — an iterative loop that guesses the
+          shares, assigns ambiguous reads proportionally, and updates the shares — running on one
+          sample at a time. That creates two problems when cells are changing over time (such as
+          stem cells turning into neurons across several days). First, when a sample has only a
+          small number of informative reads, single-sample EM gets noisy. Second, existing
+          multi-sample smoothers like <strong>DICEseq</strong> (Huang &amp; Sanguinetti, 2016)
+          average smoothly across days, which can wash out sudden biological switches where a cell
+          rapidly flips from one isoform to another.
+        </p>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 2: DELIVERING THE ORIGINAL PROPOSAL (M01–M10)            -->
+      <!-- ================================================================ -->
+      <section id="phase1">
+        <h2>Delivering the original proposal</h2>
+        <p>
+          My original semester proposal started with a clear question: if I combine the read
+          likelihood with a continuous-time model across days — specifically a
+          <strong>Neural Ordinary Differential Equation (Neural ODE)</strong>, where a small neural
+          network predicts how isoform proportions change over time — can I get cleaner estimates
+          when reads are scarce without erasing sudden switches? I locked four hypotheses before
+          running the final tests:
+        </p>
+        <ul>
+          <li><strong>H1:</strong> Fitting samples together beats single-sample EM when reads are
+            scarce or ambiguous.</li>
+          <li><strong>H2:</strong> Fitting the read mixture and the across-sample model together in
+            one joint optimization beats estimating proportions first and smoothing afterward.</li>
+          <li><strong>H3:</strong> A Neural ODE models these time changes better than simpler
+            smoothers like splines or Gaussian processes.</li>
+          <li><strong>H4:</strong> Sharing information across samples still catches sudden isoform
+            switches.</li>
         </ul>
 
+        <h3>Two early discoveries that reshaped the plan</h3>
         <p>
-          Because Part I estimates proportions inside existing samples while Part II forecasts future days for unseen genes, the two models take different inputs and produce different outputs:
+          Before opening any held-out test set, two validation experiments forced me to adjust how
+          I built the model:
+        </p>
+        <ol>
+          <li>
+            <strong>Per-gene Neural ODEs exploited fixed-step solver error (<code>M05</code>).</strong>
+            Originally, Part I tested a sixth model alongside the five baselines below: fitting one
+            separate small Neural ODE (<code>dz/dt = f<sub>&phi;</sub>(z, t)</code>, hidden width
+            8) independently to each gene using a fixed-step solver (4th-order Runge-Kutta, or
+            <strong>RK4</strong>, with step size &Delta;<em>t</em> = 0.25 days). Because a single
+            gene only has data on 3 days (days 0, 3, and 5), L-BFGS could push the network weights
+            very large (<code>||&phi;||<sup>2</sup> = 23&ndash;162</code>) so that RK4's own
+            numerical discretization error landed on values with a much lower loss than the true
+            continuous ODE. When I re-evaluated those exact same fitted weights with an accurate
+            adaptive solver (<code>dopri5</code>, tolerance 10<sup>&minus;8</sup>), <strong>9 of 22
+            validation fits</strong> disagreed: RK4 artificially lowered the loss by up to
+            <strong>&minus;437 nats</strong> and shifted estimated proportions <code>&pi;</code> by
+            <strong>0.55 to 0.99</strong> on the worst fits. Three attempted fixes (adaptive
+            continuation, a 100&times; stronger weight penalty, and hidden width 4) still failed
+            the pre-locked reliability criteria, so I retired the per-gene Neural ODE before
+            opening the test set (<code>H3</code> recorded honestly as inconclusive).
+          </li>
+          <li>
+            <strong>Modeling cut-off reads mattered 21.9&times; more than picking a time smoother (<code>M06</code>).</strong>
+            When I simulated realistic Nanopore reads where many molecules stop early, ignoring
+            5&prime;-truncation and alignment mismatch added <strong>+0.02401 MAE</strong> (mean
+            absolute error, the average distance between predicted and true shares). By comparison,
+            the entire difference across all four time smoothers was only <strong>0.00110</strong>
+            — more than twenty times smaller.
+          </li>
+        </ol>
+        <p>
+          Because of those two findings, I split the original proposal into two clean parts and
+          tested each once on locked test data (full Phase 1 equations and appendix figures remain
+          available in the <a href="mid-progress.html">Mid-Progress Report &rarr;</a>):
+        </p>
+
+        <h3>Part I: frozen simulated benchmark (25 test datasets)</h3>
+        <p>
+          To finish testing <code>H1–H4</code> cleanly with known ground truth, I built a read
+          simulator with <strong>25 held-out test datasets</strong> (5 difficulty conditions &times;
+          5 random seeds). Each dataset has <strong>9 samples</strong> (days 0, 3, and 5 with 3
+          biological replicates per day) containing reads from <strong>50 genes</strong>. After
+          alignment maps each read to the gene it came from, every gene has its own subset of reads
+          across the 9 samples, its own <em>K</em> isoforms, and its own 9 proportion vectors
+          <code>&pi;<sub>1</sub>, &hellip;, &pi;<sub>9</sub></code>. Every Part I method runs
+          independently on one gene at a time (50 separate fits per dataset). Because the sixth
+          model (the per-gene Neural ODE) was retired during validation above, five reliable
+          methods were evaluated on the locked test datasets.
+        </p>
+        <p>
+          All five Part I models take the exact same <strong>input</strong> for one gene: for each
+          of the 9 samples <em>s</em>, a table <code>A<sub>s</sub></code> of shape
+          <code>(reads, K)</code> where entry <code>a<sub>rk</sub></code> is the probability of
+          observing read <em>r</em> if it came from isoform <em>k</em> (zero if the read cannot
+          match isoform <em>k</em>, positive for every isoform that shares that read's region),
+          plus each sample's collection day <code>t<sub>s</sub> &isin; {0, 3, 5}</code>. All five
+          produce the exact same <strong>output</strong>: one estimated isoform proportion vector
+          <code>&pi;<sub>s</sub></code> (<em>K</em> non-negative shares summing to 1) for each of
+          the 9 samples. What differs is how each model computes <code>&pi;<sub>s</sub></code>:
+        </p>
+        <ul>
+          <li>
+            <strong>EM (Expectation-Maximization — standard baseline):</strong> looks at one
+            sample <em>s</em> at a time and ignores the other 8 samples. Starting from an initial
+            guess for <code>&pi;<sub>s</sub></code>, it splits each ambiguous read across the
+            matching isoforms in proportion to <code>&pi;<sub>sk</sub> a<sub>rk</sub></code> (the
+            E-step), averages those fractional counts to update <code>&pi;<sub>s</sub></code> (the
+            M-step), and repeats until the shares stop moving.
+          </li>
+          <li>
+            <strong>Replicate sharing (the joint model I built for Part I):</strong> fits all 9
+            samples of a gene together in one 64-bit floating-point L-BFGS optimization. Each
+            sample's proportions are written as a day-level shared state plus a small
+            sample-specific offset,
+            <code>&pi;<sub>s</sub> = softmax(z(t<sub>s</sub>) + u<sub>s</sub>)</code>, minimizing
+            the read log-likelihood plus a penalty <code>&lambda; &Sigma;<sub>s</sub> ||u<sub>s</sub>||<sup>2</sup></code>
+            that pulls biological replicates from the <em>same day</em> toward their shared day
+            state <code>z(t<sub>s</sub>)</code> — while leaving different days completely free to
+            jump. When <code>&lambda; = 0</code>, each sample decouples and reproduces plain EM.
+          </li>
+          <li>
+            <strong>Two-stage (baseline to test H2):</strong> runs plain single-sample EM on each
+            of the 9 samples first, and then shrinks each sample's estimated log-shares toward the
+            same-day replicate average in a second step, instead of optimizing directly against the
+            raw read likelihood tables <code>A<sub>s</sub></code>.
+          </li>
+          <li>
+            <strong>Spline (time-smoothed joint model):</strong> uses the same joint read
+            likelihood as replicate sharing, but adds a roughness penalty across days so
+            <code>z(t)</code> changes smoothly from day 0 to day 3 to day 5.
+          </li>
+          <li>
+            <strong>Gaussian process (stronger time smoother, similar to DICEseq):</strong>
+            replaces the spline roughness penalty with a smooth Gaussian-process prior across days,
+            strongly tying nearby days together.
+          </li>
+        </ul>
+        <p>
+          In addition to mean absolute error across all 9 samples, I scored whether each method
+          preserved <strong>isoform switches</strong>. After averaging the 3 replicates on each day
+          to obtain day-level shares <code>&pi;(day 0)</code>, <code>&pi;(day 3)</code>, and
+          <code>&pi;(day 5)</code>, an <strong>isoform switch</strong> occurs whenever two isoforms
+          reverse which one has the larger share between consecutive days by at least a minimum gap
+          <code>&delta;</code> (for example, isoform A starts above isoform B on day 0 and drops
+          below isoform B on day 3). Because Part I is simulated and the true list of switches is
+          known, <strong>switch recall</strong> measures the fraction of true switches that a
+          method's estimated proportions still detect, <code>TP / (TP + FN)</code>.
         </p>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th scope="col">Stage</th><th scope="col">What goes into the model (Input)</th><th scope="col">What comes out (Output)</th><th scope="col">What the loss compares against</th></tr>
+              <tr>
+                <th scope="col">Hardest test regime (low depth + high ambiguity)</th>
+                <th scope="col" class="num col-sota">EM (SOTA)</th>
+                <th scope="col" class="num col-ours">Replicate sharing (ours)</th>
+                <th scope="col" class="num">Two-stage</th>
+                <th scope="col" class="num">Spline</th>
+                <th scope="col" class="num">Gaussian process</th>
+              </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Part I</strong><br>(Quantification per gene)</td>
-                <td>For one gene with <var>K</var> isoforms and 9 samples: one sparse read-by-isoform likelihood matrix <var>A<sub>s</sub></var> of shape <code>(R_s, K)</code> per sample <var>s</var>, plus each sample's day <var>t<sub>s</sub></var> &isin; {0, 3, 5}.</td>
-                <td>Estimated isoform proportion vector <var>&pi;<sub>s</sub></var> of length <var>K</var> for each of the 9 samples (non-negative, summing to 1).</td>
-                <td>The read likelihood matrices <var>A<sub>s</sub></var> themselves, plus penalties on replicate offsets and time smoothness.</td>
+                <td>Mean absolute error (lower is better)</td>
+                <td class="num col-sota">0.221</td>
+                <td class="num col-ours">0.140</td>
+                <td class="num">0.144</td>
+                <td class="num">0.127</td>
+                <td class="num">0.116</td>
               </tr>
               <tr>
-                <td><strong>Part II</strong><br>(Forecasting unseen genes)</td>
-                <td>For a gene <var>g</var> with <var>K<sub>g</sub></var> known isoforms, using <strong>only day-0 and sequence data</strong>: pooled day-0 counts <code>(K_g + 1,)</code>, a 4-D day-0 gene summary, a <code>(K_g, 30)</code> table of transcript structure and DNA/RNA motif features, and (when applicable) a <code>(M_g, 24)</code> splice-site motif contrast table.</td>
-                <td>Forecasted proportion vectors <var>&pi;<sub>g</sub>(t)</var> of length <code>K_g + 1</code> (known isoforms plus <code>UNK</code>) at future days <var>t</var> = 3 and <var>t</var> = 5.</td>
-                <td>Observed isoform read-count vectors <var>n<sub>g,s</sub></var> of length <code>K_g + 1</code> in the day-3 and day-5 replicate samples (used only during training and final scoring).</td>
+                <td>Switch recall (fraction of real switches caught)</td>
+                <td class="num col-sota">0.47</td>
+                <td class="num col-ours">0.55</td>
+                <td class="num">0.48</td>
+                <td class="num">0.39</td>
+                <td class="num">0.19</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p>
-          In detail, for Part II, the 30 per-isoform features combine 14 transcript structure annotations from SQANTI3 (such as transcript length, exon count, coding status, UTR lengths, and predicted nonsense-mediated decay) with 16 DNA/RNA sequence features extracted from GRCh38 around each splice junction (donor and acceptor motif scores, polypyrimidine tract fraction, exon and intron GC content, intron lengths, and densities of five RNA-binding protein motifs: RBFOX, PTBP, NOVA, HNRNPD, and SRSF). Appending each isoform's centered day-0 log-share gives the 31-number input vector per isoform.
+          Pooling biological replicates from the same day gave the best trade-off. Across the hard
+          regimes, replicate sharing cut error by <strong>&minus;0.04808 MAE</strong> compared to
+          EM (<strong>H1 supported</strong> — dropping from 0.221 down to 0.140 in the hardest
+          setting, a 37% relative reduction) while also catching more real switches
+          (<strong>&minus;0.02953</strong> switch-window error and <strong>+2.14 percentage
+          points</strong> switch recall; <strong>H4 supported</strong>). Joint fitting and
+          two-stage replicate sharing performed nearly identically (&minus;0.00186 difference,
+          within the 0.005 margin; <strong>H2 comparable</strong>). Splines and Gaussian processes
+          got slightly lower average error only by flattening real switches, dropping switch recall
+          to 0.39 and 0.19.
         </p>
-      </section>
 
-      <h3 id="loss">How the loss is calculated</h3>
-      <p>
-        Once a model outputs isoform proportions, I plug those proportions into a likelihood loss. In Part I, we observe individual aligned reads. For a single read <var>r</var>, its probability under proportion vector <var>&pi;</var> is a weighted sum over the isoforms:
-      </p>
-      <div class="eq">
-        <math display="block">
-          <semantics>
-            <mrow>
-              <mi>p</mi><mo stretchy="false">(</mo><mi>r</mi><mo>∣</mo><mi>π</mi><mo stretchy="false">)</mo><mo>=</mo>
-              <munder><mo>∑</mo><mi>k</mi></munder>
-              <msub><mi>π</mi><mi>k</mi></msub><mspace width="0.15em"></mspace>
-              <msub><mi>a</mi><mrow><mi>r</mi><mi>k</mi></mrow></msub>
-            </mrow>
-            <annotation encoding="application/x-tex">p(r\mid\pi)=\sum_k \pi_k\,a_{rk}</annotation>
-          </semantics>
-        </math>
-      </div>
-
-      <p>
-        In Part I, I fit one gene across all of its samples <var>s</var> at once. Each sample gets its day's shared log-ratio vector plus a small sample-specific offset, <math>
-          <semantics>
-            <mrow>
-              <msub><mi>π</mi><mi>s</mi></msub><mo>=</mo><mi mathvariant="normal">softmax</mi>
-              <mo stretchy="false">(</mo><mi>z</mi><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo>
-              <mo>+</mo><msub><mi>u</mi><mi>s</mi></msub><mo stretchy="false">)</mo>
-            </mrow>
-            <annotation encoding="application/x-tex">\pi_s=\operatorname{softmax}\!\left(z(t_s)+u_s\right)</annotation>
-          </semantics>
-        </math>, and I minimize the Part I loss <var>F</var>:
-      </p>
-      <div class="eq">
-        <math display="block">
-          <semantics>
-            <mrow>
-              <mi>F</mi><mo>=</mo><mo>−</mo><munder><mo>∑</mo><mi>s</mi></munder>
-              <munder><mo>∑</mo><mrow><mi>r</mi><mo>∈</mo><mi>s</mi></mrow></munder>
-              <mi mathvariant="normal">log</mi><mo stretchy="false">(</mo>
-              <munder><mo>∑</mo><mi>k</mi></munder>
-              <msub><mi>π</mi><mrow><mi>s</mi><mi>k</mi></mrow></msub><mspace width="0.15em"></mspace>
-              <msub><mi>a</mi><mrow><mi>r</mi><mi>k</mi></mrow></msub><mo stretchy="false">)</mo>
-              <mo>+</mo><mi>λ</mi><munder><mo>∑</mo><mi>s</mi></munder>
-              <msup><mrow><mo>‖</mo><msub><mi>u</mi><mi>s</mi></msub><mo>‖</mo></mrow><mn>2</mn></msup>
-              <mo>+</mo><mi mathvariant="normal">penalty</mi><mo stretchy="false">(</mo><mi>z</mi><mo stretchy="false">)</mo>
-            </mrow>
-            <annotation encoding="application/x-tex">F=-\sum_s\sum_{r\in s}\log\!\left(\sum_k\pi_{sk}\,a_{rk}\right)+\lambda\sum_s\lVert u_s\rVert^2+\operatorname{penalty}(z)</annotation>
-          </semantics>
-        </math>
-      </div>
-      <p>Each variable in Part I means the following:</p>
-      <ul>
-        <li><var>s</var> and <var>t<sub>s</sub></var>: <var>s</var> indexes the samples of the gene (9 samples total), and <var>t<sub>s</sub></var> &isin; {0, 3, 5} is the day when sample <var>s</var> was collected.</li>
-        <li><var>r</var> &isin; <var>s</var> and <var>k</var>: <var>r</var> indexes each sequencing read in sample <var>s</var>, and <var>k</var> &isin; {1, &hellip;, <var>K</var>} indexes the gene's isoforms.</li>
-        <li><var>a<sub>rk</sub></var>: the precomputed alignment likelihood of observing read <var>r</var> if it came from isoform <var>k</var> (for instance, <var>a<sub>rk</sub></var> = 0 if read <var>r</var> cannot align to isoform <var>k</var>).</li>
-        <li><var>z(t<sub>s</sub>)</var>: the shared log-ratio vector for day <var>t<sub>s</sub></var>, representing the underlying isoform state on that day across replicates.</li>
-        <li><var>u<sub>s</sub></var>: the replicate offset vector for sample <var>s</var>, allowing one biological replicate to differ slightly from other replicates on the same day.</li>
-        <li><var>&pi;<sub>sk</sub></var>: the model's estimated proportion for isoform <var>k</var> in sample <var>s</var>, produced by applying softmax to <var>z(t<sub>s</sub>) + u<sub>s</sub></var>.</li>
-        <li><var>&lambda;</var> &ge; 0: the replicate-sharing strength that pulls <var>u<sub>s</sub></var> toward zero. When &lambda; = 0 and there is no time penalty, each sample fits completely on its own and reproduces plain EM.</li>
-        <li><code>penalty(z)</code>: the time-regularization term on <var>z(t)</var>, which is zero for basic replicate sharing (one free vector per day), a roughness penalty for the spline, a prior penalty for the Gaussian process, and weight decay for the neural ODE.</li>
-      </ul>
-
-      <p>
-        In Part II, the model forecasts future proportion vectors <var>&pi;<sub>g</sub>(t<sub>s</sub>)</var> from day-0 and sequence inputs, and I train one shared network across all training genes <var>g</var> by minimizing <var>&#8466;</var>:
-      </p>
-      <div class="eq">
-        <math display="block">
-          <semantics>
-            <mtable columnalign="right left" columnspacing="0.3em" rowspacing="0.6em" displaystyle="true">
-              <mtr><mtd><mi>ℒ</mi></mtd><mtd>
-                <mo>=</mo><mo>−</mo><mfrac><mn>1</mn><msub><mi>N</mi><mtext>reads</mtext></msub></mfrac>
-                <munder><mo>∑</mo><mi>g</mi></munder>
-                <munder><mo>∑</mo><mrow><mi>s</mi><mo>:</mo><msub><mi>t</mi><mi>s</mi></msub><mo>∈</mo><mo>{</mo><mn>3</mn><mo>,</mo><mn>5</mn><mo>}</mo></mrow></munder>
-                <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">DirMult</mi>
-                <mo stretchy="false">(</mo><msub><mi>n</mi><mrow><mi>g</mi><mo>,</mo><mi>s</mi></mrow></msub><mo>∣</mo>
-                <msub><mi>π</mi><mi>g</mi></msub><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo><mo>,</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
-              </mtd></mtr>
-              <mtr><mtd></mtd><mtd>
-                <mspace width="1em"></mspace><mo>+</mo><mi>α</mi><munder><mo>∑</mo><mi>s</mi></munder>
-                <msup><mrow><mo>‖</mo><mi>c</mi><mo stretchy="false">(</mo><msub><mi>t</mi><mi>s</mi></msub><mo stretchy="false">)</mo><mo>−</mo>
-                  <msub><mover accent="true"><mi>c</mi><mo>^</mo></mover><mi>s</mi></msub><mo>‖</mo></mrow><mn>2</mn></msup>
-                <mo>+</mo><mi>β</mi><mo>∫</mo>
-                <msup><mrow><mo>‖</mo><mfrac><mrow><mi mathvariant="normal">d</mi><mi>c</mi></mrow>
-                  <mrow><mi mathvariant="normal">d</mi><mi>t</mi></mrow></mfrac><mo>‖</mo></mrow><mn>2</mn></msup>
-                <mspace width="0.17em"></mspace><mi mathvariant="normal">d</mi><mi>t</mi>
-              </mtd></mtr>
-            </mtable>
-            <annotation encoding="application/x-tex">\begin{aligned}
-\mathcal{L} &amp;= -\frac{1}{N_{\mathrm{reads}}}\sum_g\sum_{s:\,t_s\in\{3,5\}}\log\operatorname{DirMult}\!\left(n_{g,s}\mid\pi_g(t_s),\phi\right) \\
-&amp;\quad +\alpha\sum_s\left\lVert c(t_s)-\hat{c}_s\right\rVert^2
-+\beta\int\left\lVert\frac{\mathrm dc}{\mathrm dt}\right\rVert^2\,\mathrm dt
-\end{aligned}</annotation>
-          </semantics>
-        </math>
-      </div>
-      <p>
-        Why use a Dirichlet-multinomial (<code>DirMult</code>) instead of a plain multinomial? A plain multinomial assumes every replicate on day <var>t</var> draws reads from the exact same proportions <var>&pi;</var>, which treats high-depth genes as way more certain than real biological replicates actually are. Instead, the Dirichlet-multinomial is a two-step model: each replicate first draws its own slightly noisy proportion vector <var>p<sub>s</sub></var> &sim; Dirichlet(<var>&phi;&pi;</var>) centered at <var>&pi;</var>, and then draws its <var>N</var> read counts <var>n</var> &sim; Multinomial(<var>N, p<sub>s</sub></var>). Integrating out <var>p<sub>s</sub></var> gives a closed-form log-likelihood in terms of the Gamma function &Gamma;(&middot;):
-      </p>
-      <div class="eq">
-        <math display="block">
-          <semantics>
-            <mrow>
-              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">DirMult</mi>
-              <mo stretchy="false">(</mo><mi>n</mi><mo>∣</mo><mi>π</mi><mo>,</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
-              <mo>=</mo>
-              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
-              <mo>−</mo>
-              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>N</mi><mo>+</mo><mi>ϕ</mi><mo stretchy="false">)</mo>
-              <mo>+</mo>
-              <munder><mo>∑</mo><mi>k</mi></munder>
-              <mo stretchy="false">[</mo>
-              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><msub><mi>n</mi><mi>k</mi></msub><mo>+</mo><mi>ϕ</mi><msub><mi>π</mi><mi>k</mi></msub><mo stretchy="false">)</mo>
-              <mo>−</mo>
-              <mi mathvariant="normal">log</mi><mspace width="0.15em"></mspace><mi mathvariant="normal">Γ</mi><mo stretchy="false">(</mo><mi>ϕ</mi><msub><mi>π</mi><mi>k</mi></msub><mo stretchy="false">)</mo>
-              <mo stretchy="false">]</mo>
-              <mo>+</mo><mi mathvariant="normal">const</mi><mo stretchy="false">(</mo><mi>n</mi><mo stretchy="false">)</mo>
-            </mrow>
-            <annotation encoding="application/x-tex">\log\operatorname{DirMult}(n\mid\pi,\phi)=\log\Gamma(\phi)-\log\Gamma(N+\phi)+\sum_k\bigl[\log\Gamma(n_k+\phi\pi_k)-\log\Gamma(\phi\pi_k)\bigr]+\operatorname{const}(n)</annotation>
-          </semantics>
-        </math>
-      </div>
-      <p>Each variable in Part II means the following:</p>
-      <ul>
-        <li><var>g</var> and <var>s</var>: <var>g</var> indexes the training genes, and <var>s</var> indexes the samples (in the data term, only future target samples at <var>t<sub>s</sub></var> &isin; {3, 5} are scored, since day 0 is given as input).</li>
-        <li><var>n<sub>g,s</sub></var> and <var>N</var>: <var>n<sub>g,s</sub></var> = (<var>n<sub>g,s,1</sub></var>, &hellip;, <var>n<sub>g,s,K<sub>g</sub>+1</sub></var>) is the observed isoform read-count vector for gene <var>g</var> in sample <var>s</var>, and <var>N</var> = &sum;<sub><var>k</var></sub> <var>n<sub>k</sub></var> is that gene's total reads in sample <var>s</var>.</li>
-        <li><var>N<sub>reads</sub></var>: the total number of target reads summed across all genes and target samples in the batch, which scales the data loss to average nats per read.</li>
-        <li><var>&pi;<sub>g</sub>(t<sub>s</sub>)</var>: the model's forecasted proportion vector for gene <var>g</var> at time <var>t<sub>s</sub></var>.</li>
-        <li><var>&phi;</var> &gt; 0: the Dirichlet-multinomial concentration parameter (estimated once on training data, &phi; &approx; 203.2). Larger &phi; means less replicate-to-replicate noise, and as &phi; &rarr; &infin; it reduces to a plain multinomial.</li>
-        <li><var>c(t)</var> and <var>&#265;<sub>s</sub></var>: <var>c(t)</var> &isin; &#8477;<sup>2</sup> is the shared 2-D differentiation clock integrated by the neural ODE from <var>c(0)</var> = (0, 0), and <var>&#265;<sub>s</sub></var> &isin; &#8477;<sup>2</sup> is the 2-D PCA coordinate of training sample <var>s</var> that anchors the clock's axes.</li>
-        <li><var>&alpha;</var> and <var>&beta;</var>: regularization weights where <var>&alpha;</var> keeps <var>c(t<sub>s</sub>)</var> close to <var>&#265;<sub>s</sub></var> (averaged across samples in the code) and <var>&beta;</var> penalizes the squared speed of <var>c(t)</var> so the clock trajectory stays short and non-stiff.</li>
-      </ul>
-      <p>
-        I train the network with AdamW, early stopping, and 5-fold cross-validation by chromosome, and my final forecast averages the predicted probability vectors across all 5 fold models.
-      </p>
-    </section>
-
-    <section id="results">
-      <h2>Results</h2>
-      <p>To evaluate the models, I use three main metrics:</p>
-      <ul>
-        <li>Error: the mean absolute difference between estimated and true &pi; (used in Part I, where ground truth is known).</li>
-        <li>Switch recall: the fraction of true sudden isoform switches that a method still detects (Part I).</li>
-        <li>Gap closed: held-out log-likelihood scaled so that keeping day 0 unchanged gives 0%, and an oracle that knows the sample's true day-3 and day-5 proportions gives 100% (Part II).</li>
-      </ul>
-      <p>All comparisons use paired bootstrap 95% confidence intervals.</p>
-
-      <section id="part1-results" class="subsection">
-        <h3>Part I: simulated data (25 test datasets)</h3>
-        <p>Here are the results in the hardest simulated setting, where genes have both few reads and high read ambiguity:</p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th scope="col">Metric</th><th class="num col-sota">EM (SOTA)</th><th class="num col-ours">Replicate sharing (final)</th><th class="num">Two-stage</th><th class="num">Spline</th><th class="num">Gaussian process</th></tr>
-            </thead>
-            <tbody>
-              <tr><td>Error (lower is better)</td><td class="num col-sota">0.221</td><td class="num col-ours">0.140</td><td class="num">0.144</td><td class="num">0.127</td><td class="num">0.116</td></tr>
-              <tr><td>Switch recall (higher is better)</td><td class="num col-sota">0.47</td><td class="num col-ours">0.55</td><td class="num">0.48</td><td class="num">0.39</td><td class="num">0.19</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p>
-          Standard tools like RSEM and Oarfish run EM on one sample at a time, so I use EM as my
-          baseline reference. In this hard setting, replicate sharing lowers EM's error by 0.081
-          (from 0.221 down to 0.140, a 37% relative reduction) and also raises switch recall from
-          0.47 to 0.55. Two-stage replicate
-          sharing gets a similar error (0.144) and switch recall (0.48). On the other hand, the
-          spline and Gaussian process get lower overall error, but they do this by smoothing out
-          sharp transitions, which drops switch recall to 0.39 and 0.19. Overall, H1 and H4 were
-          supported, H2 showed that joint and two-stage fitting perform similarly, and H3 was
-          inconclusive because the per-gene neural ODE failed my pre-test solver check and was left
-          out before opening the test set.
-        </p>
         <figure class="report-figure" id="figure-1">
-          <a class="figure-link" href="figures/fig01_part1_m5_test_verdicts.svg"><img src="figures/fig01_part1_m5_test_verdicts.svg" alt="Mean gene error for five methods in five settings. With low depth and high ambiguity, error is 0.221 for EM and 0.140 for replicate sharing." loading="lazy"></a>
-          <figcaption><strong>Figure 1.</strong> Each row averages five simulated test datasets under one condition. Comparing across a row shows how the five methods perform on the exact same data, where darker cells mean higher error.
-            <span class="figure-files"><a href="figures/detail/fig01_part1_m5_test_verdicts.svg">Full analysis</a> · <a href="figures/fig01_part1_m5_test_verdicts.png" download>300 DPI PNG</a></span>
+          <a class="figure-link" href="figures/fig01_part1_m5_test_verdicts.svg"><img src="figures/fig01_part1_m5_test_verdicts.svg" alt="Mean gene error across five simulated difficulty settings for EM, replicate sharing, two-stage, spline, and Gaussian process. Replicate sharing lowers EM error from 0.221 to 0.140 in the hardest setting while preserving switches."></a>
+          <figcaption><strong>Figure 1.</strong> Part I one-shot benchmark across 25 frozen simulated datasets (<code>M05</code>, receipt <code>bfe4e18c</code>). Each row averages five seeds under one condition; darker cells indicate higher error. Replicate sharing captures most of the noise reduction without wiping out sharp switches like time smoothers do.
+            <span class="figure-files"><a href="figures/fig01_part1_m5_test_verdicts.svg">Full SVG</a> &middot; <a href="figures/fig01_part1_m5_test_verdicts.png" download>300 DPI PNG</a></span>
           </figcaption>
         </figure>
-      </section>
 
-      <section id="part2-results" class="subsection">
-        <h3>Part II: forecasting 325 unseen genes (real data)</h3>
+        <h3>From Part I to Part II: why one shared ODE replaced per-gene ODEs</h3>
+        <p>
+          Part I answered the original <strong>quantification</strong> problem: given noisy reads
+          from already-sequenced samples, <code>Replicate sharing</code> estimates cleaner
+          proportions <code>&pi;</code> than single-sample EM without erasing sharp switches. It
+          also exposed why a single Neural ODE could not be shared directly across genes in Part I:
+          different genes have different numbers of isoforms <code>K<sub>g</sub></code> with
+          unrelated isoform indices, and the Part I simulator had no DNA or RNA sequence features
+          to tell a shared model why Gene 1 and Gene 2 change in different directions over time.
+        </p>
+        <p>
+          Part II did <strong>not</strong> plug the <code>Replicate sharing</code> solver directly
+          into a forecasting network; instead, it moved to the complementary task of
+          <strong>forecasting unseen genes</strong> while carrying forward four concrete results
+          from Part I:
+        </p>
+        <ol>
+          <li>
+            <strong>One shared 2-D latent ODE instead of per-gene ODEs:</strong> instead of fitting
+            separate neural weights to 3 days of one gene, all 3,227 training genes share one 2-D
+            latent cell-state ODE <code>dc/dt = f<sub>&theta;</sub>(c)</code> solved with adaptive
+            <code>dopri5</code>, while per-isoform DNA/RNA sequence features tell a shared encoder
+            how each isoform responds to <code>&Delta;c(t)</code> regardless of
+            <code>K<sub>g</sub></code>.
+          </li>
+          <li>
+            <strong>Same-day replicate pooling instead of across-day smoothing:</strong> following
+            Part I's finding that same-day pooling cuts noise without flattening switches, Part II
+            pools the 3 day-0 biological replicates into the gene's starting input rather than
+            smoothing across days.
+          </li>
+          <li>
+            <strong>Reusing the float64 read-likelihood engine:</strong> Part I's exact 64-bit
+            read-mixture likelihood (<code>p(r | &pi;) = &Sigma;<sub>k</sub> &pi;<sub>k</sub> a<sub>rk</sub></code>)
+            was carried directly into Part II's raw Nanopore alignment tests (58.99M reads, upgraded
+            with 5&prime;-truncation physics) and later scaled to 23,813 gene-samples in Phase 2
+            (Stage 1R).
+          </li>
+          <li>
+            <strong>Directly testing Nanopore truncation:</strong> motivated by the 21.9&times;
+            <code>M06</code> result, Part II pairs sequence forecasting (<code>Layer A</code>) with
+            real truncated-read modeling (<code>Layer B</code>).
+          </li>
+        </ol>
+
+        <h3>Part II: forecasting unseen genes from real neuronal sequencing data</h3>
+        <p>
+          For Part II, I moved to real data from human stem cells differentiating into neurons
+          (Uli&cacute;evi&cacute; et al., 2024): a Nanopore long-read dataset
+          (<code>GSE245324</code>, days 0, 3, and 5; 3,552 multi-isoform genes and 9,398 known
+          isoforms plus an unknown-read bucket <code>UNK</code>) and a companion 5-day Illumina
+          short-read dataset (<code>GSE245323</code>, days 0, 1, 2, 3, and 5; 3,028 genes). I
+          locked entire chromosomes (<code>chr8</code>, <code>chr9</code>, <code>chr18</code>,
+          plus 20 early benchmark genes — <strong>325 unseen genes</strong> in all) away as a
+          permanent confirmation firewall (<code>D037</code>) so the model never saw them during
+          training.
+        </p>
+        <p>
+          In Part II, the task switches from estimating proportions inside already-sequenced
+          samples (all 9 samples on days 0, 3, and 5) to <strong>forecasting future days on
+          brand-new genes without seeing their future reads</strong>. Consider one unseen gene
+          <em>g</em> with <code>K<sub>g</sub></code> known isoforms (say 3 isoforms A, B, C) plus
+          <code>UNK</code> (4 categories total). Every model receives the exact same
+          <strong>inputs</strong>, built once from <em>day 0 and DNA/RNA sequence only</em> (no
+          day-3 or day-5 reads):
+        </p>
+        <ul>
+          <li>
+            <strong>Pooled day-0 counts</strong> (length <code>K<sub>g</sub> + 1</code>): the sum
+            of the 3 day-0 replicates, converted into starting log-proportions
+            <code>&eta;<sub>0</sub></code>.
+          </li>
+          <li>
+            <strong>Isoform feature table</strong> (shape <code>K<sub>g</sub> &times; 31</code>):
+            one row per known isoform containing 14 transcript structure features (length, exon
+            count, coding/decay annotations), 16 DNA/RNA sequence features (splice-site scores, GC
+            content, intron lengths, and binding motifs for five regulatory proteins), and 1
+            centered day-0 log-share. Every gene has its own <code>K<sub>g</sub> &times; 31</code>
+            table, and for a given gene this table stays fixed from day 0 to day 5 because DNA
+            sequence and day-0 counts do not change over time.
+          </li>
+          <li>
+            <strong>Day-0 gene summary</strong> (4 numbers): gene-level day-0 statistics used to
+            predict how <code>UNK</code> shifts (plus alternative splice-site motif differences when
+            a gene has active binary splice sites).
+          </li>
+        </ul>
+        <p>
+          Every model outputs predicted isoform proportions <code>&pi;<sub>g</sub>(t)</code> at
+          future days <em>t</em> = 3 and <em>t</em> = 5 (each summing to 1), scored against the
+          held-out day-3 and day-5 read counts with a Dirichlet-multinomial likelihood. My
+          <strong>shared ODE model (<code>SeqCoordODE_tier0b_lean</code>)</strong> computes those
+          predictions in three steps:
+        </p>
+        <ol>
+          <li>
+            <strong>Map each isoform's 31 features to sensitivity <code>w</code> and speed
+            <code>&kappa;</code>:</strong> two small 2-layer feed-forward networks
+            (<code>Linear &rarr; Tanh &rarr; Linear</code>) read each row of the
+            <code>K<sub>g</sub> &times; 31</code> table once to produce a 2-number sensitivity
+            <code>w<sub>k</sub></code> (how strongly and in which direction isoform <em>k</em>
+            reacts to the 2-D cell state) and an unconstrained scalar <code>r<sub>k</sub></code>,
+            which is passed through a scaled sigmoid into <code>[0.1, 5.0] day<sup>&minus;1</sup></code>:
+            <div class="eq">
+              <math display="block"><mrow>
+                <msub><mi>&kappa;</mi><mi>k</mi></msub><mo>=</mo>
+                <mn>0.1</mn><mo>+</mo><mn>4.9</mn><mo>&middot;</mo>
+                <mfrac><mn>1</mn><mrow><mn>1</mn><mo>+</mo><msup><mi>e</mi><mrow><mo>&minus;</mo><msub><mi>r</mi><mi>k</mi></msub></mrow></msup></mrow></mfrac>
+              </mrow></math>
+            </div>
+            Bounding <code>&kappa;<sub>k</sub></code> guarantees that every isoform always relaxes
+            toward its target (<code>&ge; 0.1</code>) and can never become infinitely stiff
+            (<code>&le; 5.0</code>).
+          </li>
+          <li>
+            <strong>Integrate forward from day 0 to days 3 and 5 with <code>dopri5</code>:</strong>
+            starting at <code>c(0) = [0, 0]</code> and shift <code>u(0) = 0</code>, the model
+            integrates two coupled equations using <strong><code>dopri5</code></strong>
+            (Dormand&ndash;Prince 5th-order Runge&ndash;Kutta, an adaptive ODE solver that compares
+            4th- and 5th-order estimates at every step and automatically shrinks step size
+            <code>&Delta;t</code> whenever the curve changes steeply, eliminating Part I's
+            fixed-step RK4 exploit):
+            <div class="eq">
+              <math display="block"><mrow>
+                <mfrac><mrow><mi>d</mi><mi mathvariant="bold">c</mi></mrow><mrow><mi>d</mi><mi>t</mi></mrow></mfrac>
+                <mo>=</mo><msub><mi>f</mi><mi>&theta;</mi></msub><mo stretchy="false">(</mo><mi mathvariant="bold">c</mi><mo stretchy="false">)</mo>
+                <mo>,</mo><mspace width="1.4em"/>
+                <msubsup><mi>u</mi><mi>k</mi><mo>*</mo></msubsup><mo stretchy="false">(</mo><mi>t</mi><mo stretchy="false">)</mo>
+                <mo>=</mo><mn>6</mn><mspace width="0.12em"/><mi>tanh</mi><mspace width="-0.1em"/>
+                <mfenced><mfrac><mrow><msub><mi mathvariant="bold">w</mi><mi>k</mi></msub><mo>&middot;</mo><mi mathvariant="bold">c</mi><mo stretchy="false">(</mo><mi>t</mi><mo stretchy="false">)</mo></mrow><mn>6</mn></mfrac></mfenced>
+                <mo>,</mo><mspace width="1.4em"/>
+                <mfrac><mrow><mi>d</mi><msub><mi>u</mi><mi>k</mi></msub></mrow><mrow><mi>d</mi><mi>t</mi></mrow></mfrac>
+                <mo>=</mo><mo>&minus;</mo><msub><mi>&kappa;</mi><mi>k</mi></msub>
+                <mfenced><mrow><msub><mi>u</mi><mi>k</mi></msub><mo stretchy="false">(</mo><mi>t</mi><mo stretchy="false">)</mo><mo>&minus;</mo><msubsup><mi>u</mi><mi>k</mi><mo>*</mo></msubsup><mo stretchy="false">(</mo><mi>t</mi><mo stretchy="false">)</mo></mrow></mfenced>
+              </mrow></math>
+            </div>
+            Here <code>c(t) &isin; &#8477;<sup>2</sup></code> is the single shared 2-D latent cell
+            state trained across all 3,227 genes (<code>2 &rarr; 16 &rarr; 2</code> with
+            <code>tanh</code>), <code>6 tanh(&middot;/6)</code> caps each target shift inside
+            <code>[&minus;6, +6]</code>, and analytical vs. <code>dopri5</code> discrepancy stays at
+            <code>2.33 &times; 10<sup>&minus;7</sup></code> with zero per-gene ODE weights fitted at
+            test time.
+          </li>
+          <li>
+            <strong>Convert shifts to future isoform proportions:</strong> add each day's integrated
+            shift vector <code>u(t)</code> (including any splice-site contributions and
+            <code>UNK</code>) to the day-0 anchor <code>&eta;<sub>0</sub></code> and apply
+            <code>softmax</code> so the output sums to 1:
+            <code>&pi;<sub>g</sub>(3) = softmax(&eta;<sub>0</sub> + u(3))</code> and
+            <code>&pi;<sub>g</sub>(5) = softmax(&eta;<sub>0</sub> + u(5))</code>.
+          </li>
+        </ol>
+        <p>
+          The strongest baseline — <strong>direct regression spline (<code>SeqDirectSpline</code>)</strong>
+          — takes the exact same day-0 and sequence inputs, skips steps 1 and 2 completely (no
+          <code>c(t)</code>, no <code>&kappa;</code>, no <code>dopri5</code>), and uses
+          feed-forward heads to directly output two shift columns (<code>shift_day3</code> and
+          <code>shift_day5</code>), which are added to <code>&eta;<sub>0</sub></code> and passed
+          through <code>softmax</code>.
+        </p>
+
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Model</th><th class="num">Gap closed</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col">Model evaluated once on 325 unseen neuronal genes (days 3 &amp; 5)</th>
+                <th scope="col" class="num">Gap closed</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><td>No change from day 0</td><td class="num">0.0%</td></tr>
-              <tr><td>No change, with day 0 denoised</td><td class="num">3.0%</td></tr>
-              <tr><td>My model without sequence features</td><td class="num">16.7%</td></tr>
-              <tr><td>My model with sequence features shuffled between genes</td><td class="num">27.0%</td></tr>
-              <tr class="row-primary"><td>My model, neural ODE (final)</td><td class="num">31.4%</td></tr>
-              <tr class="row-sota"><td>Direct regression without the ODE (strongest baseline)</td><td class="num">32.1%</td></tr>
+              <tr><td>No change from day 0 (persistence baseline)</td><td class="num">0.00%</td></tr>
+              <tr><td>No change from day 0, with day-0 counts denoised</td><td class="num">3.02%</td></tr>
+              <tr><td>My ODE model without sequence features</td><td class="num">16.74%</td></tr>
+              <tr><td>My ODE model with sequence features shuffled across genes</td><td class="num">27.03%</td></tr>
+              <tr class="row-primary"><td><strong>My shared ODE model (<code>SeqCoordODE_tier0b_lean</code>)</strong></td><td class="num"><strong>31.39%</strong></td></tr>
+              <tr class="row-sota"><td>Direct regression spline using the same features (no ODE)</td><td class="num">32.11%</td></tr>
             </tbody>
           </table>
         </div>
         <p>
-          There is no published tool designed for this exact forecasting task. Tools like Oarfish
-          measure isoform proportions from reads in an existing sample, but they do not predict how
-          proportions will change at future time points. Because of this, my strongest baseline is a
-          direct neural regression trained on the exact same day-0 and sequence features without an
-          ODE.
+          Here "gap closed" scales held-out log-likelihood so that guessing "nothing changes after
+          day 0" scores 0% and knowing the true future shares scores 100%. Real biological sequence
+          features genuinely helped: my ODE model closed <strong>31.39%</strong> of the gap and
+          beat the shuffled-feature control by <strong>+4.36 percentage points</strong>. Still, on
+          only three to five bulk time points, it finished 0.73 points behind direct spline
+          regression (32.11%, honest <code>G2</code> fail; same pattern on the 5-day short-read
+          dataset: 14.66% vs. 17.08%). Structurally, the shared ODE encodes stronger dynamical
+          assumptions than direct regression — one shared cell trajectory <code>c(t)</code>, finite
+          response speeds <code>&kappa;</code>, and predictions at any continuous time <em>t</em>
+          rather than only fixed training days — but <code>c(t)</code> is still an abstract latent
+          state in log-share space, and 3&ndash;5 sparse bulk days do not give enough time
+          resolution for that extra structure to beat direct regression. That exact lesson is why
+          Phase 2 uses direct neural prediction for static perturbations (Stage 2) and reserves
+          continuous ODEs for Stage 4 (<code>ETD2RK</code>), where physical RNA/protein synthesis
+          and degradation (<code>dx/dt = &alpha; &minus; &delta;x</code>) span minutes to 720 hours.
         </p>
-        <p>
-          As shown in the table, the biological sequence features clearly help. My model beats the
-          shuffled-sequence control (31.4% vs. 27.0%), which shows that the gain comes from actual
-          sequence signals on unseen chromosomes rather than just adding extra parameters. However,
-          the neural ODE did not beat direct regression (31.4% vs. 32.1%). I saw the same result on
-          the 5-day short-read dataset, where the neural ODE closed 14.7% of the gap compared to
-          17.1% for direct regression. Separately, when I tested my Nanopore read model on 36
-          held-out genes, its coverage estimates matched Oarfish's coverage mode closely (0.9995
-          correlation), and adding partial-read correction cut the 95th-percentile difference from
-          truncation-aware Oarfish from 28.1 down to 17.1 percentage points (and from 29.8 down to
-          15.9 points compared to raw alignment weights).
-        </p>
+
         <figure class="report-figure" id="figure-2">
-          <a class="figure-link" href="figures/fig02_part2_layera_dev_vs_conf.svg"><img src="figures/fig02_part2_layera_dev_vs_conf.svg" alt="Gap closed on development and held-out genes for six models. On held-out genes, the neural ODE closes 31.4% of the gap and direct regression closes 32.1%." loading="lazy"></a>
-          <figcaption><strong>Figure 2.</strong> Day-3 and day-5 forecasts are evaluated together. On the development cross-validation split, the neural ODE beat direct regression by 1.7 percentage points, but on the 325 held-out genes, direct regression finished 0.7 points ahead.
-            <span class="figure-files"><a href="figures/detail/fig02_part2_layera_dev_vs_conf.svg">Full analysis</a> · <a href="figures/fig02_part2_layera_dev_vs_conf.png" download>300 DPI PNG</a></span>
+          <a class="figure-link" href="figures/fig02_part2_layera_dev_vs_conf.svg"><img src="figures/fig02_part2_layera_dev_vs_conf.svg" alt="Gap closed on development cross-validation and 325 held-out unseen genes. The shared neural ODE closes 31.39% of the gap, beating shuffled features (27.03%) but trailing direct spline regression (32.11%) by 0.73 percentage points."></a>
+          <figcaption><strong>Figure 2.</strong> Part II forecasting results on 325 unseen genes (<code>M10</code>, receipt <code>207ec2c7</code>). Sequence features carry real out-of-sample signal (+4.36 pp over shuffled features), while the sparse 3-day grid leaves no advantage for an ODE over direct regression.
+            <span class="figure-files"><a href="figures/fig02_part2_layera_dev_vs_conf.svg">Full SVG</a> &middot; <a href="figures/fig02_part2_layera_dev_vs_conf.png" download>300 DPI PNG</a></span>
           </figcaption>
         </figure>
 
-        <details>
-          <summary>Additional figures</summary>
-          <figure class="report-figure" id="figure-3">
-            <a class="figure-link" href="figures/fig03_unk_decomposition_and_s3.svg"><img src="figures/fig03_unk_decomposition_and_s3.svg" alt="The artifact component accounts for most of the unknown read share on days 0, 3 and 5. The isoform component rises from 1.7% to 3.1% of all reads." loading="lazy"></a>
-            <figcaption><strong>Figure 3.</strong> Each bar shows the average share of reads landing in the pooled unknown (UNK) bucket, split into technical artifacts vs. unmodeled isoforms. In a separate dropout test where I hid known isoforms in 243 genes, my model lowered UNK mean absolute error from 0.071 (day-0 persistence) to 0.060.
-              <span class="figure-files"><a href="figures/detail/fig03_unk_decomposition_and_s3.svg">Full analysis</a> · <a href="figures/fig03_unk_decomposition_and_s3.png" download>300 DPI PNG</a></span>
-            </figcaption>
-          </figure>
-          <figure class="report-figure" id="figure-4">
-            <a class="figure-link" href="figures/fig04_fiveday_gse245323_dynamics.svg"><img src="figures/fig04_fiveday_gse245323_dynamics.svg" alt="Direct regression closes more of the gap than the neural ODE on days 1, 2, 3 and 5 of the held-out five-day dataset." loading="lazy"></a>
-            <figcaption><strong>Figure 4.</strong> Across all four forecast horizons on the 5-day dataset, direct regression closes 17.1% of the gap while the neural ODE closes 14.7%. The linked full analysis also shows the interpolation test where day 2 was held out during training.
-              <span class="figure-files"><a href="figures/detail/fig04_fiveday_gse245323_dynamics.svg">Full analysis</a> · <a href="figures/fig04_fiveday_gse245323_dynamics.png" download>300 DPI PNG</a></span>
-            </figcaption>
-          </figure>
-          <figure class="report-figure" id="figure-5">
-            <a class="figure-link" href="figures/fig05_layerb_coordination_truncation.svg"><img src="figures/fig05_layerb_coordination_truncation.svg" alt="For phase 1 estimates, partial-read correction reduces the 95th-percentile difference from truncation-aware Oarfish from 28.11 to 17.14 percentage points." loading="lazy"></a>
-            <figcaption><strong>Figure 5.</strong> Comparing both phase-1 read models against truncation-aware Oarfish across 324 gene-sample pairs. Adding partial-read correction lowers the median difference from 1.38 to 1.09 percentage points, and makes a much bigger difference on the worst 5% of cases (28.11 down to 17.14 points).
-              <span class="figure-files"><a href="figures/detail/fig05_layerb_coordination_truncation.svg">Full analysis</a> · <a href="figures/fig05_layerb_coordination_truncation.png" download>300 DPI PNG</a></span>
-            </figcaption>
-          </figure>
-          <figure class="report-figure" id="figure-6">
-            <a class="figure-link" href="figures/fig06_part1_pr_and_diagnostics.svg"><img src="figures/fig06_part1_pr_and_diagnostics.svg" alt="A precision–recall plot for EM and replicate sharing. Across the five thresholds, replicate sharing detects a greater fraction of true switches and a greater fraction of its detections are correct." loading="lazy"></a>
-            <figcaption><strong>Figure 6.</strong> Precision and recall for detecting isoform switches across five threshold settings, from 0.02 on the right to 0.10 on the left. Raising the threshold cuts down false positives for both methods, while replicate sharing stays higher on both precision and recall than EM.
-              <span class="figure-files"><a href="figures/detail/fig06_part1_pr_and_diagnostics.svg">Full analysis</a> · <a href="figures/fig06_part1_pr_and_diagnostics.png" download>300 DPI PNG</a></span>
-            </figcaption>
-          </figure>
-        </details>
+        <p>
+          Finally, I tested my Nanopore partial-read model (<code>step3a_p2</code>) directly on
+          58.99 million real alignments across 36 held-out confirmation genes. Modeling
+          5&prime;-truncation cut the 95th-percentile disagreement with truncation-aware Oarfish
+          nearly in half (from <strong>0.2984 down to 0.1594</strong>, <em>r</em> = 0.9786),
+          recovered strong positive coordination between exons in the untouched gene
+          <code>HNRNPH3</code> (<code>ENSG00000096746.17</code>, <em>J</em> = +0.5234,
+          &Delta;LL = +31.30), and separated the unknown-read bucket into 82.07% technical
+          artifacts versus 17.93% unmodeled isoforms. Crucially, comparing the pre-made count table
+          against direct alignments of those 58.99 million raw Nanopore reads exposed a
+          <strong>0.0854 MAE disagreement</strong> &mdash; showing that 5&prime;-truncation and
+          measurement differences across pipelines and sequencing technologies were still an
+          unsolved bottleneck.
+        </p>
 
         <section id="embedding-views" class="subsection embedding-views">
-          <h3>Inside the trained embedding</h3>
-          <figure class="report-figure" id="figure-7">
-            <a class="figure-link" href="figures/fig07_isoform_embedding.svg"><img src="figures/fig07_isoform_embedding.svg" alt="The first two principal components explain 9.1% of the variation in observed day-5 share changes for raw inputs and 29.1% for the trained isoform embedding." loading="lazy"></a>
-            <figcaption><strong>Figure 7.</strong> Each hexagon shows the average day-0 to day-5 change in share for at least five nearby isoforms. Teal hexagons show where isoforms lose share, and rust hexagons show where isoforms gain share. Both panels plot the exact same development isoforms on the same color scale, using each space's first two principal components in standard deviations (SD).
-              <span class="figure-files"><a href="figures/fig07_isoform_embedding.png" download>300 DPI PNG</a></span>
-            </figcaption>
-          </figure>
-          <p>To see what the network actually learned, I compared the raw 31-D isoform inputs against the 24-D hidden layer inside my trained model. In the trained embedding, just the first two PCA components already capture a clear gradient and explain 29.1% of the variance in observed day-5 share changes, compared to 9.1% for the first two components of the raw inputs. When I add the third PCA component, the raw-input linear fit rises from 9.1% to 24.3%, while the embedding stays at 29.1%. One thing to keep in mind is that these linear fits are measured on the development genes used to train the embedding, whereas Figure 2 shows true out-of-sample forecasting on unseen genes.</p>
-
           <section id="embedding-cloud" class="embedding-view">
-            <h4>Morphing 3D point cloud</h4>
-            <p>You can track all 9,398 isoforms as they move from the 3-D raw PCA space to the 3-D trained embedding space. Move the slider to morph between the two spaces, and drag the plot (or use the arrow keys) to rotate it.</p>
-            <div class="plot-tools"><label class="morph-control">Raw (0) ↔ Embedded (1) <input id="cloud-morph" type="range" min="0" max="1" step=".01" value="0"><output for="cloud-morph" id="morph-value">0.00</output></label><label>Zoom <input class="plot-zoom" type="range" min="0.75" max="3" step="0.05" value="1.6" aria-label="Zoom point cloud"></label><button type="button" class="reset-view">Reset view</button></div>
-            <canvas id="cloud-canvas" tabindex="0" aria-label="Isoform point cloud, colored by observed change in share. Drag or use arrow keys to rotate.">Isoform point cloud, colored by observed change in share</canvas>
-            <div class="shift-legend"><span>−20 pp</span><i aria-hidden="true"></i><span>+20 pp</span><span>Observed isoform share change · hollow gray dots have masked outcomes</span></div>
-            <p class="plot-note">The PCA axes and alignment are fit on the 8,601 development isoforms, and the 797 held-out confirmation isoforms are projected into the same coordinates with their day-5 outcomes kept masked.</p>
-            <details><summary>How the spaces are aligned</summary>
-              <p>I center each 3-D space and scale it to a root-mean-square radius of 1 on the development isoforms. Since PCA axis signs are arbitrary, I check handedness first and then fit a Procrustes rotation to align the raw PCA cloud onto the trained embedding cloud. At zoom = 1, every point stays inside the frame at any rotation angle.</p>
-            </details>
-            <noscript><p>Enable JavaScript to use the point cloud.</p></noscript>
+            <h4>Interactive check from Phase 1: 3D embedding of 9,398 isoforms</h4>
+            <p class="plot-note">
+              To inspect what the Phase 1 sequence network actually learned, move the slider to
+              morph all 9,398 neuronal isoforms from their raw 31-number inputs (0.00, where the
+              first two PCA axes explain 9.1% of day-5 change) into the trained hidden layer (1.00,
+              where two axes explain 29.1%). Drag to rotate. Blue dots lost share by day 5, red
+              dots gained share, and the 797 hollow gray dots are the locked confirmation isoforms
+              with hidden outcomes.
+            </p>
+            <div class="plot-tools">
+              <label class="morph-control">Raw (0) &harr; Embedded (1) <input id="cloud-morph" type="range" min="0" max="1" step="0.01" value="1"><output for="cloud-morph" id="morph-value">1.00</output></label>
+              <label>Zoom <input class="plot-zoom" type="range" min="0.75" max="3" step="0.05" value="1.5" aria-label="Zoom point cloud"></label>
+              <button type="button" class="reset-view">Reset view</button>
+            </div>
+            <canvas id="cloud-canvas" tabindex="0" aria-label="Interactive 3D isoform point cloud colored by observed day-5 share shift"></canvas>
+            <div class="shift-legend"><span>&minus;20 pp</span><i aria-hidden="true"></i><span>+20 pp</span><span>Observed day-5 shift (8,601 dev) &middot; hollow gray dots are 797 masked confirmation isoforms</span></div>
+            <noscript><p>Enable JavaScript to interact with the 3D isoform cloud.</p></noscript>
           </section>
         </section>
       </section>
-    </section>
 
-    <section id="conclusion">
-      <h2>Conclusion so far</h2>
-      <p>
-        Overall, my experiments lead to three main conclusions. First, sharing information across
-        samples helps a lot when reads are sparse or ambiguous, and it does so without washing out
-        sudden isoform switches. However, that gain comes from pooling replicates on the same day,
-        not from smoothing across time. Second, sequence features genuinely help forecast how unseen
-        genes change during differentiation, but with only three to five time points, a constrained
-        neural ODE does not beat a simpler direct regression. Lastly, on real long-read data, how I
-        model partial reads and read likelihoods matters much more than which time model I pick.
-      </p>
-      <section id="limitations" class="subsection">
-        <h3>Limitations</h3>
+      <!-- ================================================================ -->
+      <!-- SECTION 3: PART III — READ2ISO-CELL CORE SIMULATOR (M11–M17)     -->
+      <!-- ================================================================ -->
+      <section id="part3">
+        <h2>Part III: <code>read2iso-Cell</code> &mdash; modeling what causes isoform proportions to change</h2>
+        <p>
+          By November 21, I had completed every feature planned in my original proposal. Part II&rsquo;s shared Neural ODE could predict how a
+          gene&rsquo;s isoform proportions <code>&pi;(t)</code> change from Day 0 to Day 5 during
+          one natural process (stem cells turning into neurons). Looking closely at what worked and
+          what did not, two concrete limits pushed me to expand the project for the rest of the
+          semester:
+        </p>
+        <ol>
+          <li>
+            <strong>Limited inputs, no cause-and-effect.</strong> Part II only saw Day-0 isoform
+            counts, 30 static sequence features per isoform, and the timestamp <em>t</em>. It
+            learned <em>that</em> isoform proportions moved along that 5-day timeline, not
+            <em>why</em> they moved. If you turn down a specific splicing protein, introduce a
+            mutation, or add a drug, Part II has no input for that perturbation and no model of the
+            RNA decay, protein creation, or feedback steps in between. At the same time, late-2026
+            open-weight models (<code>Flashzoi</code>, <code>CellGemma</code>, alongside
+            <code>HELIX</code> and <code>AlphaGenome 2</code>) and recent virtual-cell papers
+            (<code>Zo-1</code>; Goodarzi, 2026; Bunne, 2026; <code>Chronos</code>) framed the
+            harder goal: predicting how an intervention changes isoforms and proteins over time.
+          </li>
+          <li>
+            <strong>Noisy input measurements and solver stability.</strong> Checking 58.99 million
+            raw Oxford Nanopore alignments against the pre-made count table exposed a
+            <strong>0.0854 MAE disagreement</strong>. Reads break off early at their 5&prime; end
+            (truncation), short isoforms get washed out during sample preparation, different
+            transcript catalogs assign different IDs to the exact same isoform, and unstable ODE
+            solvers can fail even when the model looks accurate. Fixing measurement physics and
+            numerical stability mattered far more than adding unconstrained neural layers.
+          </li>
+        </ol>
+        <p>
+          I therefore locked the entire Phase 1 codebase and
+          built <strong><code>read2iso-Cell</code></strong> additively on top of it across
+          milestones <code>M11&ndash;M18B</code>. Instead of fitting a passive 5-day curve, Part III
+          (<code>M11&ndash;M17</code>) breaks the problem into four physical stages that predict
+          what causes each isoform&rsquo;s proportion <code>&pi;(t)</code> to rise or fall under a
+          perturbation. Every stage was tested against pre-defined hard pass/fail gates with
+          write-once SHA-256 receipts, and no model was re-tuned after opening a blind test set.
+        </p>
+
+        <figure class="report-figure" id="figure-3">
+          <a class="figure-link" href="figures/fig_p2_to_p3_flow.svg"><img src="figures/fig_p2_to_p3_flow.svg" alt="Comparison between Phase 1 Part II (passive 5-day forecast from Day-0 counts, 30 sequence features, and time) and Phase 2 Part III read2iso-Cell (four physical stages from Stage 1R clean starting proportions through Stage 2 Flashzoi and CellGemma splicing shift, Stage 3 NMD and protein fate, to Stage 4A and 4B synthesis and decay rates with ETD2RK time simulation outputting RNA, protein, and isoform proportions)."></a>
+          <figcaption><strong>Figure 3.</strong> How Part III (<code>read2iso-Cell</code>) extends Part II. Both models output isoform proportions <code>&pi;(t)</code>, but Part III replaces a passive 5-day curve with four explicit physical stages from raw sequencing reads to time-varying RNA, protein, and isoform curves.
+            <span class="figure-files"><a href="figures/fig_p2_to_p3_flow.svg">Full SVG</a> &middot; <a href="figures/fig_p2_to_p3_flow.png" download>300 DPI PNG</a></span>
+          </figcaption>
+        </figure>
+
+        <!-- STAGE 1R: METHOD + RESULTS -->
+        <section id="results-stage1r" class="subsection">
+          <h3>Stage 1R: Getting clean starting proportions (<code>&pi;<sub>control</sub></code>)</h3>
+          <p>
+            Before predicting how a perturbation changes a gene&rsquo;s isoforms, the starting
+            proportions have to be consistent across sequencing machines and transcript databases.
+          </p>
+          <ul>
+            <li>
+              <strong>Input:</strong> Raw sequencing reads (Illumina short reads, Oxford Nanopore
+              long reads, and PacBio long reads) and reference transcript catalogs.
+            </li>
+            <li>
+              <strong>What it does:</strong>
+              <ol>
+                <li>
+                  <em>Catalog unification (<code>IsoMatch</code>):</em> matches transcripts across
+                  databases by their exact exon&ndash;intron coordinates instead of text IDs,
+                  merging 485,674 catalog entries into 380,025 canonical groups.
+                </li>
+                <li>
+                  <em>Subnormal-safe float64 read likelihood and EM:</em> every read-compatibility
+                  row <code>a<sub>srk</sub></code> (how likely read <em>r</em> is to come from
+                  isoform <em>k</em>) is log-normalized by its row maximum before computing
+                  <code>p(r | &pi;) = &Sigma;<sub>k</sub> &pi;<sub>k</sub> a<sub>srk</sub></code>.
+                  This keeps probabilities exact down to IEEE-754 subnormals
+                  (<code>4.94 &times; 10<sup>&minus;324</sup></code>). Joint estimation uses
+                  float64 L-BFGS with centered replicate penalty
+                  <code>M = I<sub>K&minus;1</sub> &minus; 11<sup>T</sup>/K</code>, and EM
+                  convergence is verified against KKT optimality to tolerance <code>1e-12</code>.
+                </li>
+                <li>
+                  <em>Truncation and capture-bias calibration:</em>
+                  <code>HierarchicalCaptureCalibrator</code> corrects 5&prime;-truncation and
+                  fragment-length bias using 6 sequence and protocol predictors with Empirical-Bayes
+                  shrinkage.
+                </li>
+                <li>
+                  <em>Identifiability audit:</em> checks the linear-algebra rank and conditioning
+                  of each gene&rsquo;s read-overlap matrix to flag genes whose isoforms cannot be
+                  uniquely separated from the observed reads.
+                </li>
+              </ol>
+            </li>
+            <li>
+              <strong>Output:</strong> Clean, verified starting isoform proportions
+              <code>&pi;<sub>control</sub></code> (and read-compatibility weights
+              <code>a<sub>srk</sub></code>) for each gene.
+            </li>
+          </ul>
+
+          <h4>Stage 1R evaluation</h4>
+          <p>
+            All 95 data shards in <code>IsoPerturbBench v1</code> (789.6 million indexed reads)
+            passed SHA-256 verification with zero overlap against the locked <code>D037</code>
+            confirmation genes. Matching transcripts by coordinates caught
+            <strong>46,488 multi-catalog ID-drift groups</strong> (71.2% of multi-catalog
+            isoforms had different text IDs across databases and would have been misaligned by a
+            standard ID join).
+          </p>
+          <p>
+            Running the float64 EM solver across 23,813 gene-samples in <code>M12.5</code> converged
+            on 23,812 cases (1 hit the iteration cap at KKT residual
+            <code>1.8 &times; 10<sup>&minus;7</sup></code>; all 14,696 converged in
+            <code>M12</code> within <code>1.0 &times; 10<sup>&minus;11</sup></code>). The
+            identifiability audit showed that only <strong>32.2%</strong> of gene-samples are
+            uniquely identifiable and <strong>2.2%</strong> are conditionally identifiable; the
+            remaining <strong>65.6%</strong> are mathematically ambiguous and flagged (100% flag
+            rate) so downstream neural models never train on noisy labels.
+          </p>
+          <p>
+            When the same RNA sample is sequenced on two different machines (for example, Oxford
+            Nanopore cDNA vs. PacBio Kinnex), raw isoform estimates disagree because purification
+            beads wash away short fragments (&lt; 600 nucleotides, up to 600&times; depletion on
+            spike-in <code>SIRV105</code>) and reads break off early. As shown in Figure 4, a simple
+            length-and-GC curve in <code>M12</code> failed the 0.020 MAE target (0.0210&ndash;0.0396).
+            Upgrading to <code>HierarchicalCaptureCalibrator</code> in <code>M12.5</code> cleared
+            the target on <strong>all 6 zero-shot Schubert replicates</strong> (0.0123&ndash;0.0139
+            MAE, <em>r</em> = 0.969&ndash;0.975) and 3/3 <code>Sequins</code> spike-in controls
+            (1.000/1.000). Error on the harder <code>H69</code> multi-chemistry suite stayed at
+            0.0207&ndash;0.0344 MAE (honest fail), so all downstream perturbation models compare
+            treated and control cells measured on the same sequencing platform (<code>&Delta;</code>).
+          </p>
+
+          <figure class="report-figure" id="figure-4">
+            <a class="figure-link" href="figures/fig_f3_stage1r_calibration_identifiability.svg"><img src="figures/fig_f3_stage1r_calibration_identifiability.svg" alt="Stage 1R results: Panel A shows Hierarchical Empirical-Bayes calibration pushing all 6 zero-shot Schubert replicates below 0.020 MAE while H69 stays at 0.0207 to 0.0344; Panel B shows 23,813 gene-sample identifiability breakdown and IsoMatch harmonization."></a>
+            <figcaption><strong>Figure 4.</strong> Stage 1R calibration and identifiability audit (<code>M12.5</code>). <strong>A:</strong> <code>HierarchicalCaptureCalibrator</code> brings all six zero-shot Schubert replicates below the 0.020 MAE target (0.0123&ndash;0.0139) while honestly recording the residual <code>H69</code> ceiling (0.0207&ndash;0.0344). <strong>B:</strong> Identifiability audit across 23,813 gene-samples (65.6% unidentifiable, 100% flagged) and <code>IsoMatch</code> intron-chain grouping resolving 46,488 ID-drift groups.
+              <span class="figure-files"><a href="figures/fig_f3_stage1r_calibration_identifiability.svg">Full SVG</a> &middot; <a href="figures/fig_f3_stage1r_calibration_identifiability.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- STAGE 2 -->
+        <h3>Stage 2: Predicting how a perturbation shifts splicing (<code>&pi;&#x0302;</code>)</h3>
+        <p>
+          Given a specific biological perturbation &mdash; such as turning down an
+          <strong>RNA-binding protein (RBP)</strong> (a regulatory protein that controls which exons
+          are kept during splicing) in a specific cell type &mdash; Stage 2 predicts how each
+          gene&rsquo;s isoform proportions shift. Because splicing depends on both the local DNA
+          sequence around the exons (<strong><em>cis</em></strong>) and which regulatory proteins
+          are active in the cell (<strong><em>trans</em></strong>), Stage 2 pairs two open-weight
+          pretrained backbones.
+        </p>
         <ul>
-          <li>All of my real data come from one neuronal differentiation system (one cell line and lab), even though it was sequenced with both Nanopore and Illumina platforms.</li>
-          <li>Every sample is bulk RNA-seq, which mixes millions of cells together, so my estimates only reflect cell-population averages.</li>
-          <li>The held-out confirmation sets are relatively small (325 genes in Layer A, 273 in the 5-day set, and 36 in read-level Layer B), so several confidence intervals are still wide.</li>
+          <li>
+            <strong>Inputs (three pieces):</strong>
+            <ol>
+              <li>
+                <em>Starting proportions</em> <code>&pi;<sub>control</sub></code> from Stage 1R.
+              </li>
+              <li>
+                <em>The target gene&rsquo;s DNA sequence (<code>Flashzoi</code>, 197.1M
+                parameters):</em> reads a <strong>524,288-base-pair</strong> DNA window centered on
+                the target gene and outputs a 64-number feature vector for each splice choice
+                (<code>choice 0</code> vs. <code>choice 1</code>).
+              </li>
+              <li>
+                <em>The cell type and perturbation (<code>google/cellgemma-e4b</code>, 7.73B
+                parameters):</em> encodes a structured text prompt naming the cell type and
+                perturbation (for example,
+                <code>cell_context=HepG2 | perturbation=PTBP1 | state=perturbed</code>) and
+                subtracts the hidden representation of the matching non-targeting control prompt to
+                form a difference vector <code>z<sub>trans</sub></code>. Rank-16
+                <strong>LoRA</strong> adapters (9.24M trainable parameters) are zero-initialized so
+                unperturbed control cells start at exact zero shift
+                (<code>z<sub>trans</sub>(ctrl) = 0</code>). Identity-initialized FiLM layers and a
+                custom PyTorch attention shim allow both backbones to run together cleanly in
+                <code>bf16</code>.
+              </li>
+            </ol>
+          </li>
+          <li>
+            <strong>What it does (symmetry-preserving neural head):</strong> Swapping which isoform
+            is labeled &ldquo;0&rdquo; and which is labeled &ldquo;1&rdquo; must only flip the
+            prediction sign &mdash; never change the output magnitude. Every splice site gets a
+            centered coordinate in <code>{&minus;&frac12;, +&frac12;}</code>, DNA junction features
+            split into odd and even channels inside <code>FiLMCisJunctionTrunk</code>, and
+            <code>IsoGemmaCisTransV2</code> multiplies the DNA features with
+            <code>z<sub>trans</sub></code> and projects the logits onto SVD-orthogonal constant,
+            single-site, pair, and residual subspaces with evidence dropout. Label-swap error is
+            <code>0.0</code> to <code>3.05 &times; 10<sup>&minus;16</sup></code> in float64
+            (finite-difference gradcheck <code>5.28 &times; 10<sup>&minus;7</sup></code>). The head
+            adds the predicted log-ratio shift to <code>log(&pi;<sub>control</sub>)</code> and
+            applies softmax.
+          </li>
+          <li>
+            <strong>Control-only amplitude calibration:</strong> When transferring predictions to a
+            new cell type whose baseline splicing varies less (such as <code>K562</code>), Wiener
+            scaling damps the predicted shift amplitude using only unperturbed control baseline
+            variance &mdash; using zero treated measurements from the target cell type:
+          </li>
+        </ul>
+
+        <div class="eq">
+          <math display="block">
+            <semantics>
+              <mrow>
+                <mi>&gamma;</mi><mo stretchy="false">(</mo><mi>c</mi><mo>,</mo><mi>g</mi><mo>,</mo><mi>r</mi><mo stretchy="false">)</mo>
+                <mo>=</mo>
+                <mi mathvariant="normal">clip</mi><mspace width="0.15em"/>
+                <mo>(</mo>
+                <mfrac>
+                  <mrow><msub><mi>&gamma;</mi><mi mathvariant="normal">in</mi></msub><mo stretchy="false">(</mo><msub><mi>f</mi><mi mathvariant="normal">sym</mi></msub><mo stretchy="false">)</mo></mrow>
+                  <mrow><mn>1</mn><mo>+</mo><mi>&alpha;</mi><mspace width="0.1em"/><msubsup><mi>d</mi><mi mathvariant="normal">ctrl</mi><mn>2</mn></msubsup></mrow>
+                </mfrac>
+                <mo>)</mo>
+              </mrow>
+              <annotation encoding="application/x-tex">\gamma(c,g,r)=\operatorname{clip}\!\left(\frac{\gamma_{\text{in}}(f_{\text{sym}})}{1+\alpha d_{\text{ctrl}}^2}\right)</annotation>
+            </semantics>
+          </math>
+        </div>
+
+        <ul>
+          <li>
+            <strong>Output:</strong> The predicted post-perturbation isoform proportions
+            <code>&pi;&#x0302;</code> (and the shift <code>&Delta;&pi;</code>) for each gene.
+          </li>
+        </ul>
+
+        <!-- STAGE 3 -->
+        <h3>Stage 3: Predicting what happens to each isoform as RNA and protein</h3>
+        <p>
+          Knowing how much of each RNA isoform is spliced in Stage 2 is not enough to know what
+          will actually exist in the cell later, because different isoforms have very different
+          lifetimes and produce different proteins.
+        </p>
+        <ul>
+          <li>
+            <strong>Input:</strong> The isoform proportions from Stage 2, plus each isoform&rsquo;s
+            full transcript and protein sequence.
+          </li>
+          <li>
+            <strong>What it does:</strong> For every isoform <em>k</em> of a gene, Stage 3 checks
+            two downstream outcomes:
+            <ol>
+              <li>
+                <em>RNA survival vs. early decay:</em> applies the 50-nucleotide exon-junction rule
+                for <strong>nonsense-mediated decay (NMD)</strong> &mdash; the cellular pathway
+                that breaks down RNA molecules containing an early stop codon before they can make
+                a full protein &mdash; along with 5&prime; upstream open reading frames (uORFs) and
+                3&prime; poly-A features (<strong>95.60%</strong> accuracy on EJC-NMD;
+                <strong>84.80%</strong> concordance on held-out protein abundance vs. 79.73% from
+                RNA alone).
+              </li>
+              <li>
+                <em>Protein domains and interaction sites:</em> identifies which structured protein
+                domains, intrinsically disordered regions (<strong>99.35%</strong> accuracy across
+                1,987 proteins), and protein-binding interfaces are kept or lost in isoform
+                <em>k</em>, cross-checked against curated <code>STRING</code> experimental and
+                database edges (4,775 of 67,918 edges retained).
+              </li>
+            </ol>
+          </li>
+          <li>
+            <strong>Output:</strong> Per-isoform RNA survival flags and protein properties passed
+            to Stage 4.
+          </li>
+        </ul>
+
+        <!-- STAGE 4A & 4B -->
+        <h3>Stages 4A and 4B: Turning properties into rates and simulating</h3>
+        <p>
+          Once Stages 2 and 3 establish which isoforms are produced, whether each RNA survives or
+          degrades, and what proteins they make, Stage 4 computes the full time trajectory from
+          0 to 30 days.
+        </p>
+        <ul>
+          <li>
+            <strong>Stage 4A (Synthesis and degradation rates):</strong> Small sequence networks
+            (<code>ChronosPositionalCNN</code>, <code>ResidualKineticMLP</code>,
+            <code>NmdExosomeDecayHead</code>) take the Stage 2 and Stage 3 outputs and predict two
+            concrete kinetic rates for every isoform <em>k</em> of gene <em>g</em>:
+            the <strong>synthesis rate</strong> (<code>&alpha;<sub>g,k</sub></code>, how fast new
+            copies of isoform <em>k</em> are produced) and the <strong>degradation rate</strong>
+            (<code>&delta;<sub>g,k</sub></code>, how fast existing copies break down &mdash;
+            ranging from minutes for NMD-targeted RNAs up to 720 hours for long-lived proteins).
+          </li>
+          <li>
+            <strong>Stage 4B (Coupled RNA&ndash;protein ODE with signed feedback):</strong> Plugs
+            <code>&alpha;<sub>g,k</sub></code>, <code>&delta;<sub>g,k</sub></code>, and cross-fit
+            signed protein-to-splicing feedback (<code>K<sub>iso</sub></code>, so changes in a
+            splicing protein feed back into future isoform production) into coupled differential
+            equations:
+          </li>
+        </ul>
+
+        <div class="eq">
+          <math display="block">
+            <semantics>
+              <mrow>
+                <mfrac><mrow><mi mathvariant="normal">d</mi><msub><mi>m</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub></mrow><mrow><mi mathvariant="normal">d</mi><mi>t</mi></mrow></mfrac>
+                <mo>=</mo>
+                <msub><mi>&alpha;</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub><mo stretchy="false">(</mo><mi>P</mi><mo>,</mo><mi>t</mi><mo stretchy="false">)</mo>
+                <mo>&minus;</mo>
+                <msub><mi>&delta;</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub><mspace width="0.1em"/><msub><mi>m</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub>
+                <mo>,</mo><mspace width="1.6em"/>
+                <mfrac><mrow><mi mathvariant="normal">d</mi><msub><mi>P</mi><mi>g</mi></msub></mrow><mrow><mi mathvariant="normal">d</mi><mi>t</mi></mrow></mfrac>
+                <mo>=</mo>
+                <mfrac><mrow><msub><mo>&sum;</mo><mi>k</mi></msub><msub><mi>&tau;</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub><msub><mi>m</mi><mrow><mi>g</mi><mo>,</mo><mi>k</mi></mrow></msub></mrow><mrow><mn>1</mn><mo>+</mo><msub><mi>&beta;</mi><mn>0</mn></msub><mi>M</mi></mrow></mfrac>
+                <mo>&minus;</mo>
+                <msub><mi>&gamma;</mi><mrow><mi>P</mi><mo>,</mo><mi>g</mi></mrow></msub><msub><mi>P</mi><mi>g</mi></msub>
+              </mrow>
+              <annotation encoding="application/x-tex">\frac{dm_{g,k}}{dt}=\alpha_{g,k}(P,t)-\delta_{g,k}m_{g,k},\quad \frac{dP_g}{dt}=\frac{\sum_k \tau_{g,k} m_{g,k}}{1+\beta_0 M}-\gamma_{P,g}P_g</annotation>
+            </semantics>
+          </math>
+        </div>
+
+        <p>
+          Because fast RNA decay (minutes) and slow protein turnover (weeks) appear in the same
+          ODE system, standard explicit solvers require tiny step sizes. Solving the linear decay
+          term analytically with an exponential integrator (<code>ETD2RK</code>), guarding small
+          steps <code>x = &minus;&delta;&Delta;t</code> with a 4th-degree Taylor series, and
+          splitting integration steps cleanly at dosing times makes the simulator
+          <strong>9.90&times; faster</strong> than SciPy&rsquo;s stiff <code>Radau</code> solver at
+          relative <em>L</em><sub>2</sub> error &le; 4.99 &times; 10<sup>&minus;6</sup>.
+          <code>AbundanceMeanPreservingDecoder</code> then converts bulk averages into single-cell
+          populations with average error 3.55 &times; 10<sup>&minus;15</sup>.
+        </p>
+        <ul>
+          <li>
+            <strong>Output:</strong> The time curves of RNA abundance
+            (<code>x<sub>RNA</sub>(t)</code>, i.e., <code>m<sub>g,k</sub>(t)</code>), protein
+            abundance (<code>x<sub>prot</sub>(t)</code>, i.e., <code>P<sub>g</sub>(t)</code>), and
+            the time-varying isoform proportions <code>&pi;<sub>k</sub>(t)</code> from 0 to 30
+            days. This <code>&pi;<sub>k</sub>(t)</code> is the same quantity Part II predicted,
+            now generated by modeling the physical steps from reads to rates and feedback.
+          </li>
+        </ul>
+
+        <!-- STAGES 2 -> 4B RESULTS -->
+        <section id="results-stage2-4b" class="subsection">
+          <h3>Part III evaluation: unseen genetic perturbations and 30-day kinetics</h3>
+          <p>
+            To evaluate the Stage 2&ndash;4B pipeline on out-of-sample interventions, I trained on
+            <strong>384 RBP knockdowns</strong> (115,983 gene&ndash;perturbation pairs), tuned on
+            24 validation RBPs, and tested on <strong>76 completely unseen RBPs</strong> (24,636
+            held-out pairs spanning both <code>HepG2</code> and <code>K562</code> cell lines). Two
+            metrics measure performance:
+          </p>
+          <ul>
+            <li>
+              <strong>REC (relative error reduction):</strong> percentage reduction in
+              Jensen&ndash;Shannon divergence (<code>JSD</code>) compared to <code>MeanShift</code>
+              (a baseline that always predicts the average training shift). Positive REC means the
+              model beats the average shift; negative REC means it is worse.
+            </li>
+            <li>
+              <strong>Systema Pearson &Delta;<sub>pert</sub>:</strong> Pearson correlation between
+              the predicted and measured perturbation shift across genes (higher means the model
+              predicts the right direction of change).
+            </li>
+          </ul>
+          <p>
+            Scaling up a pretrained language model alone did not solve cross-cell transfer:
+          </p>
+          <ul>
+            <li>
+              <strong>Early Stage 2 runs (<code>M14</code>, <code>M14.5</code>):</strong> With 9
+              training contrasts (<code>M14</code>) and then 115,983 contrasts with
+              <code>bf16</code> LoRA (<code>M14.5</code>), the model beat all five static
+              baselines (+4.80% REC over MeanShift, +7.07% over Rhaister), but strict masking left
+              only 54 identifiable genes so bootstrap confidence intervals crossed zero by 0.00041.
+            </li>
+            <li>
+              <strong>Full Stage 2 on Blackwell GPU (<code>M14.6</code>):</strong> Expanding to 247
+              identifiable genes with <code>IsoGemmaCisTransV2</code> passed all 4/4 validation
+              gates (+5.75% REC), reached <strong>+8.38% REC</strong> on unseen <code>HepG2</code>
+              RBPs (<code>Unseen<sub>p</sub></code>), beat the external <code>Zo-1</code> baseline
+              in 3/3 regimes on <code>Systema</code>, and reached 0.7621 PAVA selective AUROC
+              (&rho; = +0.5066). Yet pooled test REC was still <strong>&minus;15.39%</strong>.
+              Error analysis showed the exact cause: the model predicted the right <em>direction</em>
+              in unseen <code>K562</code> cells, but overshot the <em>magnitude</em> because
+              <code>K562</code> naturally has lower baseline splicing variance than
+              <code>HepG2</code> (MeanShift JSD 0.1106 vs. 0.1741).
+            </li>
+            <li>
+              <strong>Stage 3 check (<code>M15</code>):</strong> Passed NMD detection (95.60%,
+              F1 = 0.8815), disordered-region safety (99.35%), curated <code>STRING</code> filtering
+              (4,775/67,918 edges), and 4/4 <code>Boltz-2</code> structural decoy checks, and
+              improved protein-abundance concordance on 375 held-out genes (8,330 transcripts,
+              Xu 2026 mass spectrometry) by +5.07 percentage points to 84.80% (0.20 pp below the 85%
+              gate). However, averaging over unsigned protein-interaction neighbors degraded
+              predictions for antagonistic repressor RBPs (such as <code>PTBP1</code>,
+              <code>SFPQ</code>, and <code>HNRNPK</code>), forcing validation PPI weight to 0.0.
+            </li>
+            <li>
+              <strong>Stage 4A fix (<code>M16</code>, 5/5 PASS):</strong> Control-only Wiener
+              scaling (fitted with <strong>0% treated <code>K562</code> rows</strong>) fixed the
+              magnitude overshoot and flipped pooled test REC from &minus;15.39% to
+              <strong>+1.15% (CI &gt; 0)</strong>, zero-shot cell transfer from &minus;17.12% to
+              +0.55%, and <code>Unseen<sub>p</sub></code> to +9.43%.
+            </li>
+            <li>
+              <strong>Stage 4B fix (<code>M17</code>, 5/5 PASS):</strong> Replacing unsigned network
+              averaging with cross-fit <strong>signed <code>K<sub>iso</sub></code> feedback</strong>
+              inside the stiff <code>ETD2RK</code> ODE solved the repressor sign problem (80.97%
+              repressor directional accuracy, 81.51% on NMD validation) and raised pooled test REC
+              to <strong>+2.34% (JSD = 0.11087)</strong> &mdash; beating both <code>M16</code>
+              (0.11222) and a sign-shuffled control (0.11201) with all CIs strictly above zero.
+              <code>Unseen<sub>p</sub></code> reached <strong>+13.98% REC</strong> and directional
+              <code>Systema</code> Pearson more than doubled over <code>Zo-1</code> (0.0849 to
+              <strong>+0.1881</strong>).
+            </li>
+          </ul>
+
+          <figure class="report-figure" id="figure-5">
+            <a class="figure-link" href="figures/fig_f2_stage2_to_4b_waterfall.svg"><img src="figures/fig_f2_stage2_to_4b_waterfall.svg" alt="Stage 2 to Stage 4B progression chart: Panel A shows pooled test REC moving from -15.40% (Zo-1) and -15.39% (M14.6 raw) to +1.15% (M16 Wiener) and +2.34% (M17 signed ETD2RK), with Unseen_p reaching +14.0%; Panel B shows Systema Pearson rising from 0.085 to 0.188."></a>
+            <figcaption><strong>Figure 5.</strong> Held-out perturbation transfer across 24,636 test contrasts (76 unseen RBPs). <strong>A:</strong> Error reduction vs. MeanShift (REC) on pooled test (rust) and unseen <code>HepG2</code> RBPs (teal). <strong>B:</strong> Directional <code>Systema</code> Pearson &Delta;<sub>pert</sub>, including the sign-shuffled control (0.142) verifying that feedback signs carry real biological signal.
+              <span class="figure-files"><a href="figures/fig_f2_stage2_to_4b_waterfall.svg">Full SVG</a> &middot; <a href="figures/fig_f2_stage2_to_4b_waterfall.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Model / Stage</th>
+                  <th scope="col" class="num">Pooled test JSD</th>
+                  <th scope="col" class="num">Pooled test REC</th>
+                  <th scope="col" class="num">Systema &Delta;<sub>pert</sub></th>
+                  <th scope="col" class="num">Unseen<sub>p</sub> REC</th>
+                  <th scope="col">Key mechanism added</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>MeanShift</code> baseline</td>
+                  <td class="num">0.11352</td>
+                  <td class="num">0.00%</td>
+                  <td class="num">0.0000</td>
+                  <td class="num">0.00%</td>
+                  <td>Average perturbed training shift</td>
+                </tr>
+                <tr class="row-sota">
+                  <td><code>Zo1IsoOperator</code> (external)</td>
+                  <td class="num">0.13100</td>
+                  <td class="num">&minus;15.40%</td>
+                  <td class="num">+0.0849</td>
+                  <td class="num">&minus;0.83%</td>
+                  <td>Closed-form Axis C + Axis P</td>
+                </tr>
+                <tr>
+                  <td><code>M14.6</code> raw (Stage 2-D)</td>
+                  <td class="num">0.13088</td>
+                  <td class="num">&minus;15.39%</td>
+                  <td class="num">+0.1045</td>
+                  <td class="num">+8.38%</td>
+                  <td>Retrieval + CellGemma LoRA + Flashzoi</td>
+                </tr>
+                <tr>
+                  <td><code>M16</code> + Wiener (Stage 4-A)</td>
+                  <td class="num">0.11222</td>
+                  <td class="num">+1.15% (CI &gt; 0)</td>
+                  <td class="num">+0.1140</td>
+                  <td class="num">+9.43%</td>
+                  <td>0% K562-treated baseline-variance damping</td>
+                </tr>
+                <tr class="row-primary">
+                  <td><strong><code>M17</code> + Signed <code>ETD2RK</code></strong></td>
+                  <td class="num"><strong>0.11087</strong></td>
+                  <td class="num"><strong>+2.34% (CI &gt; 0)</strong></td>
+                  <td class="num"><strong>+0.1881</strong></td>
+                  <td class="num"><strong>+13.98%</strong></td>
+                  <td><strong>Cross-fit signed <code>K_iso</code> + stiff ODE</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            Separately, I verified the Stage 4A synthesis and decay heads on five direct kinetics
+            datasets: <code>NanoNASC-seq</code> metabolic labeling
+            (<em>r</em><sub>synth, G2M</sub> = 0.9275, <em>r</em><sub>&delta;, 3h</sub> = 0.8451),
+            <code>K562</code> actinomycin-D decay (<code>GSE268768</code>, <em>r</em> = 0.6961
+            across 4,797 transcripts), <code>Chronos</code> RNA stability (<code>Tria</code>
+            mean-47 &rho; = 0.5392; <code>Penta</code> &rho; = 0.4678), and zero-shot
+            <code>K562</code> NMD direction (79.80%, +6.51 pp). Mapping trajectories onto 30,858
+            <code>Longcell</code> single cells preserved exact population averages to
+            <code>3.55 &times; 10<sup>&minus;15</sup></code>.
+          </p>
+
+          <figure class="report-figure" id="figure-6">
+            <a class="figure-link" href="figures/fig_f4_stage4_kinetics_etd2rk.svg"><img src="figures/fig_f4_stage4_kinetics_etd2rk.svg" alt="Stage 4 kinetics anchors and live stiff ETD2RK rollout across 0 to 720 hours comparing signed K_iso feedback, zero feedback, and sign-shuffled control, achieving 9.90x speedup over Radau."></a>
+            <figcaption><strong>Figure 6.</strong> Stage 4 kinetics and stiff ODE dynamics (<code>M16&ndash;M17</code>, both 5/5 PASS). <strong>A:</strong> Validation across metabolic labeling, decay, RNA stability, NMD, and repressor direction. <strong>B:</strong> Live 0&ndash;720 h <code>ETD2RK</code> rollout running 9.90&times; faster than <code>Radau</code> (relative <em>L</em><sub>2</sub> error 4.99 &times; 10<sup>&minus;6</sup>, swap error 0.0).
+              <span class="figure-files"><a href="figures/fig_f4_stage4_kinetics_etd2rk.svg">Full SVG</a> &middot; <a href="figures/fig_f4_stage4_kinetics_etd2rk.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+
+          <!-- LIVE DEMO D2: ETD2RK + ASO SIMULATOR -->
+          <div class="demo-shell" id="demo-etd2rk">
+            <h4>Live demo 1: 30-day stiff <code>ETD2RK</code> ODE simulator</h4>
+            <p class="card-subtitle" id="d2-desc">Run the actual <code>M17</code>/<code>M18A</code> solver in your browser. Choose a perturbation scenario and drag the sliders to compare signed feedback (rust) against zero feedback (teal) and a sign-shuffled control (gray) over 30 days (720 hours).</p>
+            <div class="demo-controls">
+              <label>Scenario
+                <select id="d2-preset">
+                  <option value="repressor">RBP Repressor KD (PTBP1-like)</option>
+                  <option value="nmd">NMD / Exosome Rescue (UPF2-like)</option>
+                  <option value="aso">Steric-Blocking ASO (CisBlockadeAdapter &Delta;r)</option>
+                </select>
+              </label>
+              <label><span id="d2-strength-label">KD efficiency</span>
+                <input id="d2-strength" type="range" min="0" max="0.95" step="0.05" value="0.85">
+                <output id="d2-strength-out">85%</output>
+              </label>
+              <label>Signed K<sub>iso</sub> gain
+                <input id="d2-kiso" type="range" min="0" max="2.0" step="0.1" value="1.0">
+                <output id="d2-kiso-out">1.0&times;</output>
+              </label>
+              <label>Dose time
+                <input id="d2-tev" type="range" min="0" max="120" step="12" value="24">
+                <output id="d2-tev-out">24 h</output>
+              </label>
+            </div>
+            <div class="d2-canvas-grid">
+              <div class="d2-panel">
+                <div class="d2-panel-title">Target isoform share &psi;<sub>1</sub>(t) across 0&ndash;30 days</div>
+                <canvas id="d2-psi-canvas"></canvas>
+              </div>
+              <div class="d2-panel">
+                <div class="d2-panel-title">Relative protein abundance P(t) / P<sub>0</sub></div>
+                <canvas id="d2-prot-canvas"></canvas>
+              </div>
+            </div>
+            <div class="d2-legend">
+              <span><i class="d2-swatch"></i>Signed K<sub>iso</sub> feedback (M17)</span>
+              <span><i class="d2-swatch teal"></i>Zero feedback (M16)</span>
+              <span><i class="d2-swatch slate"></i>Sign-shuffled control</span>
+            </div>
+            <div class="d2-metrics">
+              <div class="d2-metric">Final &Delta;&psi;<sub>1</sub> (30 d)<strong id="d2-m-dpsi">&mdash;</strong></div>
+              <div class="d2-metric">Final Protein P(720 h)<strong id="d2-m-prot">&mdash;</strong></div>
+              <div class="d2-metric">Flux conservation err<strong id="d2-m-flux">0.00e+0</strong></div>
+              <div class="d2-metric">Verified G-S4.1 speed<strong id="d2-m-speed">9.90&times; vs Radau</strong></div>
+            </div>
+            <noscript><p>Enable JavaScript to run the live <code>ETD2RK</code> simulator.</p></noscript>
+          </div>
+        </section>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 4: PART IV — APPLYING THE MODEL TO THERAPIES (M18A–M18B) -->
+      <!-- ================================================================ -->
+      <section id="part4">
+        <h2>Part IV: <code>read2iso-Cell</code> &mdash; applying the model to therapeutic tasks</h2>
+        <p>
+          Part III built a forward simulator: given a gene and a perturbation, it outputs RNA
+          abundance, protein abundance, and isoform proportions <code>&pi;(t)</code> over 30 days.
+          In Part IV, I froze that simulator (zero retraining of Stages 1R&ndash;4B) and tested it
+          on two downstream decision problems:
+        </p>
+        <ol>
+          <li>
+            <strong>Inverse optimization (Stage 5A):</strong> instead of predicting what happens
+            after a perturbation, search for a targeted RNA-blocking input that pushes a gene
+            toward a desired isoform proportion.
+          </li>
+          <li>
+            <strong>Geometric verification (Stage 5B):</strong> given a gene&rsquo;s isoform
+            distribution, check whether the protein target of a cancer therapy stays on the outside
+            of the cell membrane or flips inside where the therapy cannot bind.
+          </li>
+        </ol>
+        <p>
+          Figure 7 shows how all five stages connect end-to-end, together with the formal proofs
+          and zero-leakage guardrails enforced across the entire codebase.
+        </p>
+
+        <figure class="report-figure" id="figure-7">
+          <a class="figure-link" href="figures/fig_f1_architecture.svg"><img src="figures/fig_f1_architecture.svg" alt="Five-stage read2iso-Cell pipeline from Stage 1R read physics through Stage 2 perturbation, Stage 3 proteoform rewiring, Stage 4 stiff ETD2RK feedback loop, to Stage 5A steric ASO and Stage 5B CAR-T topology, backed by Lean 4 proofs and zero-leakage guardrails."></a>
+          <figcaption><strong>Figure 7.</strong> Complete five-stage <code>read2iso-Cell</code> engineering architecture built on top of the frozen Phase 1 core (hash <code>2ad00cd6</code>). Part III (Stages 1R&ndash;4B) produces the frozen dynamic simulator; Part IV (Stages 5A and 5B) applies it to ASO planning and CAR-T membrane topology verification.
+            <span class="figure-files"><a href="figures/fig_f1_architecture.svg">Full SVG</a> &middot; <a href="figures/fig_f1_architecture.png" download>300 DPI PNG</a></span>
+          </figcaption>
+        </figure>
+
+        <!-- STAGE 5A -->
+        <section id="results-stage5a" class="subsection">
+          <h3>Stage 5A: Planning steric-blocking RNA drugs (ASOs) (M18A, 4/5 PASS; honest blind transfer fail)</h3>
+          <p>
+            A steric-blocking <strong>antisense oligonucleotide (ASO)</strong> is a short synthetic
+            strand designed to bind a specific location on pre-RNA and physically block one splice
+            choice. Because blocking a splice site redirects RNA production into other isoforms
+            without creating extra transcription, the total synthesis rate across isoforms must stay
+            constant:
+            <code>&Sigma;<sub>k</sub> &alpha;&prime;<sub>g,k</sub> = &Sigma;<sub>k</sub> &alpha;<sub>0,g,k</sub></code>
+            (exact flux error <code>0.0</code>).
+          </p>
+          <ul>
+            <li>
+              <strong>Input:</strong> A target gene, a desired isoform shift, and the frozen
+              <code>M17</code> simulator.
+            </li>
+            <li>
+              <strong>What it does:</strong> Parameterizes each candidate ASO as a flux-conserving
+              splice shift (<code>&Delta;r</code> inside <code>CisBlockadeAdapter</code>), rolls it
+              forward through the stiff <code>ETD2RK</code> ODE (9.69&times; faster than
+              <code>Radau</code>), filters uncertain predictions with a label-free Empirical-Bayes
+              reliability gate, and removes unsafe off-target candidates with a multi-tissue safety
+              screen.
+            </li>
+            <li>
+              <strong>Output:</strong> Ranked ASO candidates with predicted 30-day isoform and
+              protein trajectories plus safety flags.
+            </li>
+          </ul>
+
+          <h4>Stage 5A evaluation</h4>
+          <p>
+            On the internal development holdout (<code>G-S5A.2 PASS</code>, receipt
+            <code>d15b0593</code>), the planner reached Spearman &rho; = <strong>0.4117</strong>,
+            beating static (0.392), zero-feedback (0.310), and sign-shuffled (0.288) ablations with
+            all confidence intervals above zero. The label-free reliability gate raised usable
+            <code>K562</code> coverage from 5.44% to 25.34%, and the multi-tissue safety screen
+            filtered 801 of 4,382 unsafe candidates with 0 leaks.
+          </p>
+          <p>
+            When unsealed once against real wet-lab ASO experiments (<code>G-S5A.3</code>),
+            zero-shot transfer <strong>failed</strong> on both <code>Lim 2020</code>
+            (<em>p</em> = 0.6724, &rho; = &minus;0.320) and <code>Keuss 2026</code>
+            <em>UNC13A</em> (&rho; = &minus;0.4023). Without modifying any model weights, I ran an
+            eval-only diagnostic check against AlphaGenome Atlas variant impact (AVI) scores. That
+            check pinned down the exact missing input: AlphaGenome AVI tracked wet-lab
+            <code>PCCA</code> potency cleanly (&rho; = +0.5710; <code>CD274</code> +0.187;
+            <code>SYNGAP1</code> &minus;0.024; <code>UNC13A</code> &minus;0.512), whereas the
+            <code>M18A</code> blind evaluation script had passed placeholder starting states
+            (<code>p_ctrl = [0.45, 0.55]</code>, <code>flashzoi_emb = None</code>) with no
+            single-base DNA motif blocking features.
+          </p>
+
+          <figure class="report-figure" id="figure-8">
+            <a class="figure-link" href="figures/fig_f6_stage5a_aso_avi_diagnosis.svg"><img src="figures/fig_f6_stage5a_aso_avi_diagnosis.svg" alt="Stage 5A results: Panel A shows dev-holdout G-S5A.2 passing at Spearman rho 0.412 over all three ablations; Panel B shows honest blind wet-lab G-S5A.3 failure on Lim 2020 and UNC13A alongside post-hoc eval-only AlphaGenome Atlas AVI diagnosis (PCCA +0.571)."></a>
+            <figcaption><strong>Figure 8.</strong> Stage 5A steric ASO planning (<code>M18A</code>, 4/5 PASS, receipt <code>d15b0593</code>). <strong>A:</strong> Development holdout (<code>G-S5A.2 PASS</code>, &rho; = 0.412 beating all ablations; EB coverage 5.4% &rarr; 25.3%; 0/801 safety leaks). <strong>B:</strong> Honest blind wet-lab failure (<code>G-S5A.3 FAIL</code>) and post-hoc eval-only AlphaGenome Atlas AVI audit identifying missing letter-level DNA motif occlusion.
+              <span class="figure-files"><a href="figures/fig_f6_stage5a_aso_avi_diagnosis.svg">Full SVG</a> &middot; <a href="figures/fig_f6_stage5a_aso_avi_diagnosis.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- STAGE 5B -->
+        <section id="results-stage5b" class="subsection">
+          <h3>Stage 5B: Verifying CAR-T membrane orientation and safety (2/3 PASS; 74 Lean 4 theorems)</h3>
+          <p>
+            In <strong>CAR-T cell immunotherapy</strong>, engineered immune cells recognize tumor
+            cells by binding a specific segment (an <strong>epitope</strong>) on a protein located
+            on the outer surface of the cell membrane. A sequence-only classifier checks whether
+            that epitope segment is still present in an isoform, but misses a simple parity rule:
+          </p>
+          <ul>
+            <li>
+              <strong>Orientation parity flip:</strong> A membrane protein crosses the cell
+              boundary through transmembrane segments (<code>TM</code>). Each crossing switches
+              sides (outside &harr; inside). Therefore, if alternative splicing skips an
+              <em>odd</em> number of transmembrane segments before the epitope, the epitope&rsquo;s
+              orientation flips from outside (<code>+1</code>) to inside (<code>&minus;1</code>)
+              where CAR-T cells cannot bind it &mdash; even when the epitope sequence itself is
+              unchanged.
+            </li>
+            <li>
+              <strong>Soluble decoy:</strong> If an isoform drops <em>all</em> transmembrane
+              anchors while keeping a secretion signal, the protein detaches from the cell and
+              floats freely in solution (<code>D<sub>sol</sub></code>), binding CAR-T receptors
+              away from the tumor with affinity weight <code>&beta;</code>.
+            </li>
+          </ul>
+
+          <div class="eq">
+            <math display="block">
+              <semantics>
+                <mrow>
+                  <msub><mi>&Phi;</mi><mi mathvariant="normal">orient</mi></msub><mo stretchy="false">(</mo><mi>x</mi><mo>;</mo><mi>k</mi><mo stretchy="false">)</mo>
+                  <mo>=</mo>
+                  <msub><mi>&sigma;</mi><mn>0</mn></msub><mo stretchy="false">(</mo><mi>k</mi><mo stretchy="false">)</mo>
+                  <msup><mrow><mo stretchy="false">(</mo><mo>&minus;</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><mrow><msub><mi>n</mi><mi mathvariant="normal">TM</mi></msub><mo stretchy="false">(</mo><mi>x</mi><mo stretchy="false">)</mo></mrow></msup>
+                  <mo>,</mo><mspace width="1.4em"/>
+                  <msub><mi>E</mi><mi mathvariant="normal">surf</mi></msub><mo>+</mo><msub><mi>D</mi><mi mathvariant="normal">sol</mi></msub><mo>+</mo><msub><mi>R</mi><mi mathvariant="normal">hidden</mi></msub><mo>=</mo><mn>1</mn>
+                  <mo>,</mo><mspace width="1.4em"/>
+                  <msub><mi>A</mi><mi mathvariant="normal">eff</mi></msub>
+                  <mo>=</mo>
+                  <mfrac><msub><mi>E</mi><mi mathvariant="normal">surf</mi></msub><mrow><mn>1</mn><mo>+</mo><mi>&beta;</mi><msub><mi>D</mi><mi mathvariant="normal">sol</mi></msub></mrow></mfrac>
+                </mrow>
+                <annotation encoding="application/x-tex">\Phi_{\text{orient}}(x;k)=\sigma_0(k)(-1)^{n_{\text{TM}}(x)},\quad E_{\text{surf}}+D_{\text{sol}}+R_{\text{hidden}}=1,\quad A_{\text{eff}}=\frac{E_{\text{surf}}}{1+\beta D_{\text{sol}}}</annotation>
+              </semantics>
+            </math>
+          </div>
+
+          <p>
+            Here <code>&sigma;<sub>0</sub>(k) &isin; {&minus;1, +1}</code> is the starting side,
+            <code>n<sub>TM</sub>(x)</code> is the number of transmembrane segments before position
+            <em>x</em>, and every isoform&rsquo;s protein mass partitions cleanly into surface
+            epitope (<code>E<sub>surf</sub></code>), soluble decoy (<code>D<sub>sol</sub></code>),
+            and hidden intracellular protein (<code>R<sub>hidden</sub></code>), yielding effective
+            surface availability <code>A<sub>eff</sub></code>. Proteins attached by a different
+            mechanism &mdash; such as lipid-tethered GPI anchors like <code>GPC3</code> &mdash;
+            trigger explicit abstention (<code>GPI_ANCHOR_UNMODELED</code>) instead of an
+            unverified guess. All <strong>74 mathematical invariants</strong> of this module (mass
+            conservation, odd-crossing involution, decoy monotonicity, and abstention rules) are
+            machine-checked in <strong>Lean 4.36.0 + Mathlib4</strong> with 0 unproven placeholders
+            (<code>0 sorry</code>).
+          </p>
+
+          <h4>Stage 5B evaluation</h4>
+          <p>
+            On a sealed clinical benchmark of <strong>12 unseen CAR-T target genes</strong>
+            (<code>G-S5B.2 PASS</code>, receipt <code>caaf4f74</code>), the oriented topology
+            engine achieved <strong>1.0000 AUROC</strong> for both surface epitope accessibility
+            (vs. 0.8611 unoriented Stage 3, 0.5000 gene expression, and 0.3384 shuffled; all
+            CIs &gt; 0) and soluble-decoy detection (vs. 0.9000 unoriented and 0.472 shuffled;
+            CI &gt; 0). For example, in <code>MS4A1</code> (CD20), skipping the first transmembrane
+            segment flips the antibody-binding loop inside the cell; in <code>TNFRSF17</code>
+            (BCMA), a transmembrane-less isoform forms a soluble decoy (<code>sBCMA</code>); and
+            <code>GPC3</code> triggers explicit <code>GPI_ANCHOR_UNMODELED</code> abstention.
+          </p>
+          <p>
+            On clinical safety (<code>G-S5B.3 PASS</code>), the engine generated 25/25
+            disaggregated safety cards combining <code>GTEx v10</code> organ expression, Human
+            Protein Atlas (<code>HPA</code>) localization, and <code>OpenTargets</code> safety
+            records, strictly forbidding single-score averaging
+            (<code>scalar_collapse_forbidden = true</code>) so high vital-organ expression cannot be
+            masked inside one composite score.
+          </p>
+          <p>
+            Two honest negative results came alongside <code>M18B</code>:
+          </p>
+          <ol>
+            <li>
+              <strong>Healthy baseline bone marrow (<code>GSE204845</code>, <code>G-S5B.1 FAIL</code>):</strong>
+              oriented topology beat gene expression (+0.287 &rho;, CI &gt; 0) and shuffled
+              controls (+0.050 &rho;, CI &gt; 0), but tied unoriented Stage 3 (&Delta; = +0.00104)
+              because healthy baseline marrow rarely undergoes active exon-skipping membrane flips.
+            </li>
+            <li>
+              <strong>Exploratory <code>Boltz-2</code> U1 splicing-glue check:</strong> testing
+              small-molecule RNA glues caught a false positive &mdash; <code>Boltz-2</code> gave
+              <code>risdiplam</code> a high confidence score (<code>ligand_ipTM = 0.8924</code>)
+              while placing it 17.3 &Aring; outside the real RNA pocket
+              (<code>mean_c_bulge = 0.0000</code>, 19.59 &Aring; RMSD). I stopped that sweep and
+              deferred pocket-guided glue design to <code>M18C</code>.
+            </li>
+          </ol>
+
+          <figure class="report-figure" id="figure-9">
+            <a class="figure-link" href="figures/fig_f5_stage5b_cart_topology_auroc.svg"><img src="figures/fig_f5_stage5b_cart_topology_auroc.svg" alt="Stage 5B results: Panel A diagrams the three Phi_orient membrane outcomes (canonical extracellular epitope, odd TM-skip parity flip hiding the epitope inside, and soluble decoy plus GPC3 abstention) backed by 74 Lean 4 theorems; Panel B shows blind clinical Stratum B AUROC reaching 1.000 for both epitope and decoy vs 0.861 and 0.900 unoriented."></a>
+            <figcaption><strong>Figure 9.</strong> Stage 5B CAR-T oriented membrane topology (<code>M18B</code>, 2/3 PASS, 74 Lean 4 theorems). <strong>A:</strong> Three membrane outcomes under <code>&Phi;<sub>orient</sub></code>, conserving total protein mass <code>E<sub>surf</sub> + D<sub>sol</sub> + R<sub>hidden</sub> = 1</code> with explicit GPI abstention. <strong>B:</strong> Blind clinical benchmark across 12 unseen CAR-T targets (<code>G-S5B.2 PASS</code>: 1.000 AUROC vs. 0.861/0.900 unoriented Stage 3), with the honest baseline marrow <code>G-S5B.1</code> note below.
+              <span class="figure-files"><a href="figures/fig_f5_stage5b_cart_topology_auroc.svg">Full SVG</a> &middot; <a href="figures/fig_f5_stage5b_cart_topology_auroc.png" download>300 DPI PNG</a></span>
+            </figcaption>
+          </figure>
+
+          <!-- LIVE DEMO D3: CAR-T TOPOLOGY & SAFETY CARD -->
+          <div class="demo-shell" id="demo-cart">
+            <h4>Live demo 2: CAR-T orientation parity &amp; safety card inspector</h4>
+            <p class="card-subtitle">Pick any of the 12 unseen clinical target genes from <code>M18B</code> and drag the isoform weights or decoy parameter <code>&beta;</code>. The parity rule <code>&Phi;<sub>orient</sub></code> checks whether the target stays outside (+1), flips inside (&minus;1), or detaches as a soluble decoy while total mass stays <code>1.000000</code>. Try <code>MS4A1</code> (parity flip), <code>TNFRSF17</code> (soluble decoy), and <code>GPC3</code> (explicit abstention).</p>
+            <div class="demo-controls">
+              <label>Clinical Target
+                <select id="d3-target"></select>
+              </label>
+              <label>Soluble decoy sink &beta;
+                <input id="d3-beta" type="range" min="0" max="4.0" step="0.2" value="1.0">
+                <output id="d3-beta-out">1.0</output>
+              </label>
+            </div>
+            <div class="d3-layout">
+              <div class="d3-topo-box">
+                <div class="d3-svg-wrap" id="d3-svg-wrap"></div>
+                <div class="d3-iso-sliders" id="d3-iso-sliders"></div>
+                <div id="d3-topology-summary"></div>
+              </div>
+              <div class="d3-safety-box">
+                <div class="d3-safety-panels" id="d3-safety-panels"></div>
+              </div>
+            </div>
+            <noscript><p>Enable JavaScript to inspect the live CAR-T topology and safety cards.</p></noscript>
+          </div>
+        </section>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 5: BUILT VS. BORROWED                                    -->
+      <!-- ================================================================ -->
+      <section id="accomplishments">
+        <h2>Built vs. borrowed</h2>
+        <p>
+          All development was done by me as a solo project. Every design choice, hard gate, and waiver (<code>D001&ndash;D052</code>)
+          was reviewed and approved by me.
+        </p>
+        <p>
+          The finished codebase holds <strong>77,854 lines of Python</strong> across 76 modules in
+          <code>src/read2iso/</code>, 10,353 lines of <code>.pyi</code> type contracts, 32,001
+          lines of experiment runners, 53,174 lines of tests, and 748 lines of Lean 4 proofs, backed by
+          ~75.5 GiB of curated public sequencing cohorts from 13 sources. Most runs ran on my local
+          M2 Mac (16 GiB); Stage 2 LoRA training ran on Google Colab L4 (22 GiB) and Blackwell RTX PRO 6000 (95 GiB) GPUs, and
+          Stages <code>M15&ndash;M18B</code> ran locally at $0 cloud cost.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Layer</th>
+                <th scope="col">Borrowed / external (exact provenance &amp; license)</th>
+                <th scope="col" class="col-ours">Implemented from scratch in <code>read2iso</code></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Pretrained models</strong></td>
+                <td>
+                  <code>google/cellgemma-e4b</code> (7.73B, Apache 2.0);
+                  <code>johahi/flashzoi-replicate-0</code> (197.1M, MIT);
+                  <code>Boltz-2 2.2.1</code> (MIT, structure safety gate &amp; U1 check).
+                  <strong>Eval-only wall (<code>D037</code>):</strong> AlphaGenome Atlas AVI
+                  (blocked from all training code by static AST checks; never trained on).
+                </td>
+                <td class="col-ours">
+                  <code>LoRALinear</code> &amp; <code>CellGemmaLoRABackbone</code>, PyTorch SDPA
+                  RoPE+GQA shim, odd/even <code>FiLMCisJunctionTrunk</code>, SVD-orthogonal
+                  <code>IsoGemmaCisTransV2</code>, <code>SignedDualKernelRetriever</code>,
+                  <code>Zo1IsoOperator</code> comparator, <code>ChronosPositionalCNN</code>,
+                  <code>ResidualKineticMLP</code>, <code>NmdExosomeDecayHead</code>,
+                  <code>StericASOPlanner</code>, <code>CellStateNODE</code>,
+                  <code>SeqCoordODE_tier0b_lean</code>.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Numerical &amp; formal stack</strong></td>
+                <td>
+                  PyTorch 2.14.1, <code>torchdiffeq</code> 0.2.5, NumPy, SciPy, Matplotlib,
+                  <code>transformers</code> &ge; 5.24, <code>borzoi-pytorch</code> 0.5.1, pytest,
+                  ruff, Lean 4.36.0 + Mathlib4.
+                </td>
+                <td class="col-ours">
+                  All 76 modules in <code>src/read2iso/</code>, custom stiff <code>ETD2RK</code>
+                  exponential integrator with Taylor guards, <em>O</em>(<em>N</em>) PAVA isotonic
+                  calibration, <code>AbundanceMeanPreservingDecoder</code>, 2,596 automated tests,
+                  and all Lean 4 theorem files (74 theorems in
+                  <code>m18b_stage5b_topology.lean</code>).
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Bioinformatics tools</strong></td>
+                <td>
+                  <code>minimap2</code> 2.31, <code>samtools</code> 1.24, <code>gffread</code>
+                  0.12.9, <code>oarfish</code> 0.11.0 / 0.13.0, <code>spearfish</code> 0.3.2,
+                  <code>sratoolkit</code> 3.4.1.
+                </td>
+                <td class="col-ours">
+                  Sequence-level ONT simulator (<code>readsim.py</code>), Oarfish-parity partial-read
+                  <code>observation.py</code> + <code>UNK</code>/P1, subnormal-safe
+                  <code>observation_v2.py</code>, <code>IsoMatchIndex</code>,
+                  <code>ModeBCrypticExpander</code>, design-matrix identifiability auditor, and
+                  <code>HierarchicalCaptureCalibrator</code>.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Public datasets &amp; reference DBs</strong></td>
+                <td>
+                  13 cohorts: <code>GSE245324</code>, <code>GSE245323</code>, LongBench, Schubert
+                  2026, Longcell, ENCODE RBP KDs (1,154 files), Xu 2026, CRISPore-seq,
+                  Isoform-Perturb-Seq, SG-NEx, ENCODE4-LR, 1000G-IsoMatch, Spl-ISO-Seq2,
+                  NanoNASC-seq, <code>GSE268768</code> (K562 ActD), Chronos (Tria/Penta), Lim 2020,
+                  Keuss 2026 (<em>UNC13A</em>), <code>GSE204845</code>. Reference DBs: GENCODE
+                  v28/32/44, GRCh38, SQANTI3, STRING v12 (<code>exp+db</code> only), UniProt,
+                  InterPro, AFDB, GTEx v8/v10, HPA, gnomAD v4, OpenTargets.
+                </td>
+                <td class="col-ours">
+                  Split-isolated <code>IsoPerturbBench v1</code> store (95/95 SHA-256 shards,
+                  789.6M indexed reads), permanent <code>D037</code> confirmation firewall,
+                  18-column SQANTI3 leak guard, <code>SingleTouchTestReceipt</code> write-once
+                  protocol, outcome-blind SHA-256 wet-lab vaults (<code>M18A</code>,
+                  <code>M18B</code>), and disaggregated CAR-T safety card engine.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 6: CONTRIBUTIONS & FUTURE WORK                           -->
+      <!-- ================================================================ -->
+      <section id="contributions">
+        <h2>Contributions and future work</h2>
+        <h3>Main contributions</h3>
+        <ol>
+          <li>
+            <strong>Parts I &amp; II &mdash; Delivered the original proposal honestly (<code>M01&ndash;M10</code>).</strong>
+            Showed on locked benchmarks that pooling replicates cuts read-mixture error without
+            erasing sharp isoform switches, that sequence features forecast unseen genes, that
+            per-gene Neural ODEs fail by exploiting fixed-step RK4 discretization error, and that
+            partial-read measurement physics matters 21.9&times; more than temporal smoothers.
+          </li>
+          <li>
+            <strong>Part III &mdash; Built a four-stage causal isoform simulator (<code>M11&ndash;M17</code>).</strong>
+            Extended the frozen Phase 1 core into <code>read2iso-Cell</code> (77,854 lines of
+            Python, 2,596 passing tests), pairing clean read identifiability (Stage 1R), symmetric
+            <code>Flashzoi</code> &times; <code>CellGemma</code> LoRA perturbation prediction
+            (Stage 2), NMD and protein-domain modeling (Stage 3), and a stiff <code>ETD2RK</code>
+            ODE with control-only Wiener scaling and signed <code>K<sub>iso</sub></code> feedback
+            (Stages 4A&ndash;4B) to reach +2.34% pooled test REC and +0.1881 Systema Pearson across
+            76 unseen RBPs.
+          </li>
+          <li>
+            <strong>Part IV &mdash; Applied the frozen simulator to therapeutic tasks with formal proofs (<code>M18A&ndash;M18B</code>).</strong>
+            Built a flux-conserving steric ASO planner (0.0 flux error, honest blind wet-lab
+            diagnosis via eval-only AlphaGenome AVI) and an oriented CAR-T membrane topology engine
+            reaching 1.0000 blind clinical AUROC across 12 unseen targets with 25/25 disaggregated
+            safety cards and 74 machine-checked theorems in Lean 4 + Mathlib4 (<code>0 sorry</code>).
+          </li>
+        </ol>
+
+        <h3 id="future-work">Future work</h3>
+        <p>
+          Beyond the completed semester milestones, the next priorities fall into two groups:
+          broader modeling improvements for <code>read2iso-Cell</code> and the concrete deferred
+          <code>M18C</code> engineering backlog.
+        </p>
+        <h4>Broader modeling directions</h4>
+        <ul>
+          <li>
+            <strong>Deeper analysis and validation of <code>read2iso-Cell</code>:</strong> run
+            broader ablation, sensitivity, and cross-cohort validation studies across all five
+            stages to understand where each component succeeds or reaches its accuracy ceiling.
+          </li>
+          <li>
+            <strong>More advanced differentiable methods for isoform dynamics:</strong> explore
+            richer continuous-time architectures and differentiable solvers to model isoform
+            trajectories beyond the current <code>ETD2RK</code> formulation.
+          </li>
+          <li>
+            <strong>More accurate perturbation integration for biologically meaningful outputs:</strong>
+            improve how genetic, sequence, and drug perturbations couple into the simulator so
+            predicted RNA and protein shifts transfer cleanly to new cell contexts and wet-lab
+            assays.
+          </li>
+          <li>
+            <strong>Native end-to-end internal models:</strong> gradually replace external
+            dependencies (such as pretrained third-party backbones and external alignment/structure
+            tools) with unified, native internal models trained end-to-end inside
+            <code>read2iso</code>.
+          </li>
+        </ul>
+
+        <h4>Deferred <code>M18C</code> technical backlog</h4>
+        <ul>
+          <li>
+            <strong>Single-base DNA motif features for Stage 5A ASOs:</strong> pass real
+            Stage 1R&ndash;4B starting states and per-nucleotide <code>Flashzoi</code> occlusion
+            features into the ASO planner, supplying the local motif signal identified by the
+            eval-only AlphaGenome Atlas AVI diagnosis (<code>PCCA</code> &rho; = +0.5710).
+          </li>
+          <li>
+            <strong>Pocket-constrained U1 splicing-glue docking:</strong> add explicit RNA pocket
+            restraints and NMR-guided ternary docking so structure predictors cannot produce
+            off-pocket high-confidence false positives like the <code>Boltz-2</code>
+            <code>risdiplam</code> check (<code>ipTM = 0.8924</code> at 17.3 &Aring; outside the
+            binding site).
+          </li>
+          <li>
+            <strong>Perturbation-induced surface-protein benchmarks:</strong> evaluate Stage 5B on
+            splicing-perturbation FACS or full-length long-read CITE-seq cohorts where active
+            transmembrane-segment skips occur dynamically (beyond unperturbed bone marrow
+            <code>GSE204845</code>).
+          </li>
+          <li>
+            <strong>Longer-term experimental datasets:</strong> ordered two-step perturbations
+            (<em>A &rarr; B</em> vs. <em>B &rarr; A</em>), cleanly demultiplexed single-cell
+            long-read CRISPR screens, controlled-access human multi-tissue single-cell long-read
+            off-target atlases, and wet-lab <em>STMN2</em> / <code>U7smOPT</code> ASO panels.
+          </li>
         </ul>
       </section>
-    </section>
 
-    <section id="next">
-      <h2>Remaining work and next steps</h2>
-      <p>
-        All of my planned implementation and one-shot confirmation plans are now done. For the
-        rest of the semester, my remaining work is to do a final pass over this report and run a
-        final check of the full test suite.
-      </p>
-      <p>By the end of the project, my main deliverables are:</p>
-      <ul>
-        <li>a synthetic benchmark showing when sharing information across samples helps and when time smoothing hurts switch detection,</li>
-        <li>a sequence-based model that forecasts isoform changes on unseen genes from day-0 data,</li>
-        <li>empirical evidence that a continuous-time neural ODE does not beat direct regression on short, sparse bulk time series, and</li>
-        <li>a clean, reproducible Python codebase with automated tests.</li>
-      </ul>
-      <p>If I have extra time, I also want to try three follow-up ideas:</p>
-      <ul>
-        <li>use simulation to find out how many time points a neural ODE actually needs before it beats direct regression,</li>
-        <li>add uncertainty intervals around the estimated isoform proportions, and</li>
-        <li>swap my hand-crafted sequence features for pretrained genomic language model embeddings.</li>
-      </ul>
-      <p>
-        Since I have already unmasked and evaluated the held-out test sets once, any new experiments
-        on those genes will be clearly marked as post-hoc exploratory analysis. Looking further
-        ahead, applying this setup to single-cell long-read time series with denser time points
-        would give the ODE model the time resolution that bulk 3-point data cannot provide.
-      </p>
-    </section>
-
-    <section id="references">
-      <h2>References</h2>
-      <ol>
-        <li>Chen et al. (2018). <a href="https://arxiv.org/abs/1806.07366">Neural Ordinary Differential Equations</a>. NeurIPS.</li>
-        <li>Vinyard et al. (2025). <a href="https://doi.org/10.1038/s42256-025-01150-3">Learning cell dynamics with neural differential equations</a>. Nature Machine Intelligence.</li>
-        <li>Zare Jousheghani, Singh &amp; Patro (2025). <a href="https://doi.org/10.1093/bioinformatics/btaf240">Oarfish: enhanced probabilistic modeling for long-read transcriptome quantification</a>. Bioinformatics.</li>
-        <li>Huang &amp; Sanguinetti (2016). <a href="https://doi.org/10.1093/bioinformatics/btw364">Statistical modeling of isoform splicing dynamics from RNA-seq time series data</a>. Bioinformatics.</li>
-        <li>Li &amp; Dewey (2011). <a href="https://doi.org/10.1186/1471-2105-12-323">RSEM: accurate transcript quantification from RNA-Seq data</a>. BMC Bioinformatics.</li>
-        <li>Uli&#263;evi&#263; et al. (2024). <a href="https://doi.org/10.1038/s44320-024-00039-4">Uncovering the dynamics and consequences of RNA isoform changes during neuronal differentiation</a>. Molecular Systems Biology. Data: <a href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE245324">GSE245324</a>, <a href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE245323">GSE245323</a>.</li>
-      </ol>
-    </section>
-  </main>
+      <!-- ================================================================ -->
+      <!-- REFERENCES                                                       -->
+      <!-- ================================================================ -->
+      <section id="references">
+        <h2>References</h2>
+        <ol>
+          <li>Chen et al. (2018). <a href="https://arxiv.org/abs/1806.07366">Neural Ordinary Differential Equations</a>. NeurIPS.</li>
+          <li>Li &amp; Dewey (2011). <a href="https://doi.org/10.1186/1471-2105-12-323">RSEM: accurate transcript quantification from RNA-Seq data</a>. BMC Bioinformatics.</li>
+          <li>Huang &amp; Sanguinetti (2016). <a href="https://doi.org/10.1093/bioinformatics/btw364">Statistical modeling of isoform splicing dynamics from RNA-seq time series data</a>. Bioinformatics.</li>
+          <li>Pardo-Palacios et al. (2024). <a href="https://doi.org/10.1038/s41592-024-02229-2">SQANTI3: curation of long-read transcriptomes for accurate identification of known and novel isoforms</a>. Nature Methods.</li>
+          <li>Uli&#263;evi&#263; et al. (2024). <a href="https://doi.org/10.1038/s44320-024-00039-4">Uncovering the dynamics and consequences of RNA isoform changes during neuronal differentiation</a>. Molecular Systems Biology (<code>GSE245324</code>, <code>GSE245323</code>).</li>
+          <li>Zare Jousheghani, Singh &amp; Patro (2025). <a href="https://doi.org/10.1093/bioinformatics/btaf240">Oarfish: enhanced probabilistic modeling for long-read transcriptome quantification</a>. Bioinformatics.</li>
+          <li>Vinyard et al. (2025). <a href="https://doi.org/10.1038/s42256-025-01150-3">Learning cell dynamics with neural differential equations</a>. Nature Machine Intelligence.</li>
+          <li>Goodarzi (2026). Virtual cells need causal data worlds to explore. <em>Nature Methods</em> 23:2329.</li>
+          <li>Bunne (2026). Simulating the cell: from prediction to planning. <em>Nature Methods</em> 23:2332.</li>
+          <li>Hagen et al. (2026). Chronos: sequence-based modeling of 5&prime;/3&prime;-UTR mRNA stability (Tria/Penta benchmarks).</li>
+          <li>Open-weight pretrained backbones &amp; public datasets used under their respective licenses: <code>google/cellgemma-e4b</code> (Apache 2.0), <code>johahi/flashzoi-replicate-0</code> (MIT), <code>Boltz-2</code> (MIT), ENCODE RBP KDs, Longcell, NanoNASC-seq, Schubert 2026, Xu 2026, Lim 2020, Keuss 2026, <code>GSE268768</code>, <code>GSE204845</code>, STRING v12, UniProt, GTEx v10, HPA, and OpenTargets.</li>
+        </ol>
+      </section>
+    </main>
   </div>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span>From Reads to Isoform Dynamics</span>
-      <span><a href="https://dkunlee.github.io/read2iso-report/">dkunlee.github.io/read2iso-report</a></span>
+      <span>read2iso · Final Report (Dongkun Lee)</span>
+      <span><a href="mid-progress.html">Mid-Progress Report (Nov 2026) &rarr;</a> &middot; <a href="https://dkunlee.github.io/read2iso-report/">dkunlee.github.io/read2iso-report</a></span>
     </div>
   </footer>
+
+  <script src="demos/cart_data.js"></script>
+  <script src="demos/etd2rk_demo.js"></script>
+  <script src="demos/cart_demo.js"></script>
   <script src="embeddings/data.js"></script>
   <script src="embeddings/views.js"></script>
 </body>

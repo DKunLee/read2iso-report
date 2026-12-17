@@ -1,0 +1,258 @@
+/* Styling for D2-D3 interactive demos.
+ * Extends styles.css variables so light & dark themes stay cohesive.
+ */
+:root {
+  --teal: #245e64;
+  --teal-soft: #dce9e8;
+  --rust-soft: #f4e6df;
+  --slate: #9cadac;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --teal: #6db8be;
+    --teal-soft: #213436;
+    --rust-soft: #3a2923;
+    --slate: #7e8e8d;
+  }
+}
+
+/* Shared demo shell */
+.demo-shell {
+  margin: 1.8rem 0 2.4rem;
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--ink);
+  background: var(--paper);
+}
+.demo-shell h3, .demo-shell h4 {
+  margin: 0 0 .25rem;
+  font: 600 1.22rem/1.25 var(--sans);
+  color: var(--ink);
+}
+.card-subtitle {
+  margin: 0 0 1rem;
+  font: .9rem/1.45 var(--sans);
+  color: var(--muted);
+}
+
+/* Interactive Demo Controls (matching styles.css .plot-tools) */
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem 1.1rem;
+  margin: .8rem 0 1rem;
+  padding: .75rem .9rem;
+  background: var(--wash);
+  font: .85rem/1.4 var(--sans);
+}
+.demo-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  color: var(--ink);
+}
+.demo-controls select, .demo-controls button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  padding: .28rem .55rem;
+  cursor: pointer;
+}
+.demo-controls button.active {
+  background: var(--accent);
+  color: var(--paper);
+  border-color: var(--accent);
+}
+.demo-controls input[type="range"] {
+  width: 6.5rem;
+  accent-color: var(--accent);
+}
+.demo-controls output {
+  min-width: 3.4ch;
+  font: 600 .82rem var(--mono);
+  color: var(--accent);
+}
+
+/* D2 ETD2RK Simulator */
+.d2-canvas-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.d2-panel {
+  border: 1px solid var(--rule);
+  background: #fbfaf7;
+  padding: .55rem .65rem .4rem;
+}
+@media screen and (prefers-color-scheme: dark) {
+  .d2-panel { background: #1a1c19; }
+}
+.d2-panel-title {
+  font: 600 .84rem var(--sans);
+  color: var(--ink);
+  margin: 0 0 .35rem;
+}
+.d2-panel canvas {
+  display: block;
+  width: 100%;
+  height: 215px;
+}
+.d2-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.2rem;
+  align-items: center;
+  margin-top: .7rem;
+  font: .82rem var(--sans);
+  color: var(--muted);
+}
+.d2-swatch {
+  display: inline-block;
+  width: 1.25rem;
+  height: 0;
+  border-top: 2.5px solid var(--accent);
+  vertical-align: middle;
+  margin-right: .35rem;
+}
+.d2-swatch.teal { border-top-color: var(--teal); border-top-style: dotted; }
+.d2-swatch.slate { border-top-color: var(--slate); border-top-style: dashed; }
+.d2-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .6rem;
+  margin-top: .85rem;
+  font-family: var(--sans);
+}
+.d2-metric {
+  background: var(--wash);
+  padding: .5rem .65rem;
+  font-size: .78rem;
+}
+.d2-metric strong {
+  display: block;
+  font: 700 .95rem var(--mono);
+  color: var(--ink);
+}
+
+/* D3 CAR-T Membrane Topology & Disaggregated Safety Card */
+.d3-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1.15rem;
+  align-items: start;
+}
+.d3-topo-box, .d3-safety-box {
+  border: 1px solid var(--rule);
+  padding: .85rem .95rem;
+  background: var(--paper);
+}
+.d3-svg-wrap {
+  background: #fbfaf7;
+  border: 1px solid var(--rule);
+  padding: .35rem;
+  margin-bottom: .75rem;
+}
+@media screen and (prefers-color-scheme: dark) {
+  .d3-svg-wrap { background: #1a1c19; }
+}
+.d3-svg-wrap svg { display: block; width: 100%; height: auto; }
+.d3-iso-sliders {
+  display: grid;
+  gap: .45rem;
+  margin: .65rem 0;
+  font: .82rem var(--sans);
+}
+.d3-iso-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.3fr) 1fr 3.6rem;
+  gap: .5rem;
+  align-items: center;
+}
+.d3-iso-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+.d3-iso-tag { font: 600 .76rem var(--mono); color: var(--ink); }
+.d3-iso-kind { display: block; font: .72rem var(--sans); color: var(--muted); }
+.d3-mass-bar {
+  display: flex;
+  height: 1.15rem;
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  margin: .55rem 0 .45rem;
+}
+.d3-mass-seg { height: 100%; transition: width .15s ease; }
+.d3-mass-seg.esurf { background: var(--teal); }
+.d3-mass-seg.dsol { background: var(--accent); }
+.d3-mass-seg.rhidden { background: var(--slate); }
+.d3-readout-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .45rem;
+  font-family: var(--sans);
+  margin-top: .5rem;
+}
+.d3-stat {
+  background: var(--wash);
+  padding: .42rem .5rem;
+  font-size: .74rem;
+  color: var(--muted);
+}
+.d3-stat strong {
+  display: block;
+  font: 700 .92rem var(--mono);
+  color: var(--ink);
+}
+.d3-abstain-banner {
+  padding: .75rem .85rem;
+  background: var(--rust-soft);
+  border-left: 3px solid var(--accent);
+  font: .85rem/1.45 var(--sans);
+  color: var(--ink);
+  margin-top: .6rem;
+}
+.d3-safety-panels {
+  display: grid;
+  gap: .7rem;
+  font: .82rem/1.4 var(--sans);
+}
+.d3-safety-sub {
+  background: var(--wash);
+  padding: .6rem .75rem;
+  border-left: 3px solid var(--teal);
+}
+.d3-safety-sub.warn { border-left-color: var(--accent); }
+.d3-safety-sub h4 {
+  margin: 0 0 .35rem;
+  font: 700 .78rem var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--ink);
+}
+.d3-tpm-row {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr 3.6rem;
+  gap: .4rem;
+  align-items: center;
+  margin: .2rem 0;
+  font-size: .76rem;
+}
+.d3-tpm-track { background: var(--paper); height: .48rem; border-radius: 2px; overflow: hidden; }
+.d3-tpm-fill { background: var(--accent); height: 100%; }
+.d3-pill-row { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .45rem; }
+.d3-pill {
+  font: 600 .7rem var(--mono);
+  padding: .16rem .42rem;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+}
+.d3-pill.forbidden { background: var(--rust-soft); border-color: var(--accent); color: var(--accent); }
+
+@media (max-width: 58rem) {
+  .d2-canvas-grid, .d3-layout { grid-template-columns: 1fr; }
+  .d2-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 36rem) {
+  .d3-readout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
