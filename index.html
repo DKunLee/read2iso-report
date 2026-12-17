@@ -1335,9 +1335,9 @@
           <a href="https://github.com/DKunLee/Read2Isoform">github.com/DKunLee/Read2Isoform</a>.
         </p>
         <p>
-          The finished codebase holds <strong>77,854 lines of Python</strong> across 76 modules in
-          <code>src/read2iso/</code>, 10,353 lines of <code>.pyi</code> type contracts, 32,001
-          lines of experiment runners, 53,174 lines of tests, and 748 lines of Lean 4 proofs, backed by
+          The public codebase holds <strong>67,397 lines of Python</strong> across 69 modules in
+          <code>src/read2iso/</code>, 10,353 lines of <code>.pyi</code> type contracts, 27,092
+          lines of experiment runners, 43,252 lines of tests, and 748 lines of Lean 4 proofs, backed by
           ~75.5 GiB of curated public sequencing cohorts from 13 sources. Most runs ran on my local
           M2 Mac (16 GiB); Stage 2 LoRA training ran on Google Colab L4 (22 GiB) and Blackwell RTX PRO 6000 (95 GiB) GPUs, and
           Stages <code>M15&ndash;M18B</code> ran locally at $0 cloud cost.
@@ -1380,9 +1380,9 @@
                   ruff, Lean 4.36.0 + Mathlib4.
                 </td>
                 <td class="col-ours">
-                  All 76 modules in <code>src/read2iso/</code>, custom stiff <code>ETD2RK</code>
+                  All 69 modules in <code>src/read2iso/</code>, custom stiff <code>ETD2RK</code>
                   exponential integrator with Taylor guards, <em>O</em>(<em>N</em>) PAVA isotonic
-                  calibration, <code>AbundanceMeanPreservingDecoder</code>, 2,596 automated tests,
+                  calibration, <code>AbundanceMeanPreservingDecoder</code>, 2,161 automated tests,
                   and all Lean 4 theorem files (74 theorems in
                   <code>m18b_stage5b_topology.lean</code>).
                 </td>
@@ -1442,8 +1442,8 @@
           </li>
           <li>
             <strong>Part III &mdash; Built a four-stage causal isoform simulator (<code>M11&ndash;M17</code>).</strong>
-            Extended the frozen Phase 1 core into <code>read2iso-Cell</code> (77,854 lines of
-            Python, 2,596 passing tests), pairing clean read identifiability (Stage 1R), symmetric
+            Extended the frozen Phase 1 core into <code>read2iso-Cell</code> (67,397 lines of
+            Python, 2,161 automated tests), pairing clean read identifiability (Stage 1R), symmetric
             <code>Flashzoi</code> &times; <code>CellGemma</code> LoRA perturbation prediction
             (Stage 2), NMD and protein-domain modeling (Stage 3), and a stiff <code>ETD2RK</code>
             ODE with control-only Wiener scaling and signed <code>K<sub>iso</sub></code> feedback
